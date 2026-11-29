@@ -140,6 +140,7 @@ export function createExpressAuthMiddleware(config: ExpressAuthMiddlewareConfig)
 
   return {
     apiGuardMiddleware,
+    authenticateRequest,
     requireAuthenticatedUser,
     ecosystemClientIds,
   };

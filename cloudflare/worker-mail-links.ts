@@ -4224,17 +4224,19 @@ async function handleApiRequest(
         requestedOwnerUser || undefined,
         ecosystemAuthOptions
       );
-      if (!authCheck.ok) {
+      if (authCheck.ok) {
+        hasVerifiedAuth0Sso =
+          authCheck.auth.mode === 'auth0_jwt' ||
+          authCheck.auth.mode === 'auth0_userinfo' ||
+          authCheck.auth.mode === 'relay_token';
+        // Automatically bind shortlink to the verified SSO user's links.vz.gay account
+        // when created from sibling VZ apps (builder, desk, files, etc.) with a Bearer SSO token.
+        if (!ownerUser && authCheck.auth.user?.canonicalUsername) {
+          ownerUser = authCheck.auth.user.canonicalUsername;
+        }
+      } else if (requestedOwnerUser) {
+        // Explicit ownerUser was claimed in request body, so strict auth failure must reject
         return attachCorsHeaders(authCheck.response, shortlinkCorsHeaders);
-      }
-      hasVerifiedAuth0Sso =
-        authCheck.auth.mode === 'auth0_jwt' ||
-        authCheck.auth.mode === 'auth0_userinfo' ||
-        authCheck.auth.mode === 'relay_token';
-      // Automatically bind shortlink to the verified SSO user's links.vz.gay account
-      // when created from sibling VZ apps (builder, desk, files, etc.) with a Bearer SSO token.
-      if (!ownerUser && authCheck.auth.user?.canonicalUsername) {
-        ownerUser = authCheck.auth.user.canonicalUsername;
       }
     }
 
@@ -4244,6 +4246,7 @@ async function handleApiRequest(
       null;
 
     const refererHeader = request.headers.get('Referer');
+    const rawTargetForGuard = String(parsed.data.targetUrl || '').trim();
     const antiBot = await verifyShortlinkAntiBotGuard({
       hasVerifiedAuth0Sso,
       ecosystemKeyHeader: request.headers.get('X-VZ-Ecosystem-Key'),
@@ -4253,6 +4256,8 @@ async function handleApiRequest(
       expectedRelayToken: env.RELAY_AUTH_TOKEN,
       originHeader: request.headers.get('Origin'),
       refererHeader,
+      cfWorkerHeader: request.headers.get('CF-Worker'),
+      targetUrl: rawTargetForGuard,
       extraAllowedOriginsCsv: env.VZ_ECOSYSTEM_ALLOWED_ORIGINS,
       turnstileToken: String(
         parsed.data.turnstileToken ?? parsed.data['cf-turnstile-response'] ?? ''
@@ -4280,6 +4285,7 @@ async function handleApiRequest(
         errorCodes: antiBot.errorCodes || [],
         origin: request.headers.get('Origin') || null,
         refererHost,
+        cfWorker: request.headers.get('CF-Worker') || null,
         hasAuthHeader: Boolean(rawAuthHeader),
         hasEcosystemKey: Boolean(request.headers.get('X-VZ-Ecosystem-Key')),
         host: url.hostname,
@@ -4295,6 +4301,24 @@ async function handleApiRequest(
       );
     }
 
+    // If authenticated via trusted VZ Ecosystem API Key / Origin / Worker and X-VZ-Actor-Email was forwarded
+    // by a trusted backend (such as VZ Builder's app/api/shortlinks/route.ts), bind ownerUser to that SSO account
+    if (
+      !ownerUser &&
+      (antiBot.mode === 'vz_ecosystem_api_key' ||
+        antiBot.mode === 'vz_ecosystem_origin' ||
+        antiBot.mode === 'vz_ecosystem_referer' ||
+        antiBot.mode === 'vz_ecosystem_worker')
+    ) {
+      const forwardedActorEmail = (request.headers.get('X-VZ-Actor-Email') || '').trim().toLowerCase();
+      if (forwardedActorEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(forwardedActorEmail)) {
+        const handleCandidate = sanitizeHandle(forwardedActorEmail.split('@')[0] || '');
+        if (handleCandidate) {
+          ownerUser = handleCandidate;
+        }
+      }
+    }
+
     if (antiBot.mode === 'turnstile_verified') {
       logInfo('shortlink_antibot_verified', {
         mode: antiBot.mode,
@@ -4304,7 +4328,9 @@ async function handleApiRequest(
     }
 
     if (
-      (antiBot.mode === 'vz_ecosystem_origin' || antiBot.mode === 'vz_ecosystem_referer') &&
+      (antiBot.mode === 'vz_ecosystem_origin' ||
+        antiBot.mode === 'vz_ecosystem_referer' ||
+        antiBot.mode === 'vz_ecosystem_worker') &&
       clientIp
     ) {
       const allowedBurst = await checkShortlinkOriginBurstLimit(env, clientIp);

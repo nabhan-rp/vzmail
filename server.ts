@@ -324,8 +324,12 @@ async function startServer() {
     return clean;
   };
 
-  const { apiGuardMiddleware, requireAuthenticatedUser, ecosystemClientIds } =
-    createExpressAuthMiddleware({
+  const {
+    apiGuardMiddleware,
+    authenticateRequest,
+    requireAuthenticatedUser,
+    ecosystemClientIds,
+  } = createExpressAuthMiddleware({
       auth0Domain: process.env.AUTH0_DOMAIN || process.env.VITE_AUTH0_DOMAIN || 'accounts.vz.gay',
       mailClientId: process.env.AUTH0_MAIL_CLIENT_ID || process.env.VITE_AUTH0_MAIL_CLIENT_ID,
       linksClientId: process.env.AUTH0_LINKS_CLIENT_ID || process.env.VITE_AUTH0_LINKS_CLIENT_ID,
@@ -1195,11 +1199,11 @@ async function startServer() {
       allowOpaqueUserinfoFallback: true,
     };
 
-    if (requestedOwnerUser || hasBearerHeader) {
+    if (requestedOwnerUser) {
       const verifiedAuth = await requireAuthenticatedUser(
         req,
         res,
-        requestedOwnerUser || undefined,
+        requestedOwnerUser,
         ecosystemAuthOptions
       );
       if (!verifiedAuth) return;
@@ -1210,6 +1214,17 @@ async function startServer() {
       if (!ownerUser && verifiedAuth.user?.canonicalUsername) {
         ownerUser = verifiedAuth.user.canonicalUsername;
       }
+    } else if (hasBearerHeader) {
+      const authResult = await authenticateRequest(req, ecosystemAuthOptions);
+      if (authResult.ok) {
+        hasVerifiedAuth0Sso =
+          authResult.mode === 'auth0_jwt' ||
+          authResult.mode === 'auth0_userinfo' ||
+          authResult.mode === 'relay_token';
+        if (!ownerUser && authResult.user?.canonicalUsername) {
+          ownerUser = authResult.user.canonicalUsername;
+        }
+      }
     }
 
     const reqHost = (req.hostname || 'localhost').toLowerCase();
@@ -1219,6 +1234,7 @@ async function startServer() {
       req.ip ||
       null;
 
+    const rawTargetForGuard = String(req.body?.targetUrl || '').trim();
     const antiBot = await verifyShortlinkAntiBotGuard({
       hasVerifiedAuth0Sso,
       ecosystemKeyHeader: req.header('x-vz-ecosystem-key'),
@@ -1228,6 +1244,8 @@ async function startServer() {
       expectedRelayToken: process.env.RELAY_AUTH_TOKEN,
       originHeader: req.header('origin'),
       refererHeader: req.header('referer'),
+      cfWorkerHeader: req.header('cf-worker'),
+      targetUrl: rawTargetForGuard,
       extraAllowedOriginsCsv: process.env.VZ_ECOSYSTEM_ALLOWED_ORIGINS,
       turnstileToken: String(
         req.body?.turnstileToken ?? req.body?.['cf-turnstile-response'] ?? ''
@@ -1251,7 +1269,25 @@ async function startServer() {
     }
 
     if (
-      (antiBot.mode === 'vz_ecosystem_origin' || antiBot.mode === 'vz_ecosystem_referer') &&
+      !ownerUser &&
+      (antiBot.mode === 'vz_ecosystem_api_key' ||
+        antiBot.mode === 'vz_ecosystem_origin' ||
+        antiBot.mode === 'vz_ecosystem_referer' ||
+        antiBot.mode === 'vz_ecosystem_worker')
+    ) {
+      const forwardedActorEmail = (req.header('x-vz-actor-email') || '').trim().toLowerCase();
+      if (forwardedActorEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(forwardedActorEmail)) {
+        const handleCandidate = sanitizeHandle(forwardedActorEmail.split('@')[0] || '');
+        if (handleCandidate) {
+          ownerUser = handleCandidate;
+        }
+      }
+    }
+
+    if (
+      (antiBot.mode === 'vz_ecosystem_origin' ||
+        antiBot.mode === 'vz_ecosystem_referer' ||
+        antiBot.mode === 'vz_ecosystem_worker') &&
       clientIp
     ) {
       if (!checkLocalShortlinkOriginBurstLimit(clientIp)) {

@@ -64,7 +64,43 @@ const BUILTIN_TRUSTED_WILDCARD_BASES = [
   'game.vz.gay',
   'app.vz.gay',
   'code.vz.gay',
+  'builder.vz.gay',
+  'desk.vz.gay',
+  'files.vz.gay',
 ] as const;
+
+/**
+ * Official VZ Web Builder tenant wildcard root domains and portal domains.
+ * Used when verifying server-to-server shortlink requests originating from VZ Builder Workers.
+ */
+const VZ_BUILDER_TENANT_WILDCARD_BASES = [
+  'kaca.blog',
+  'jajanan.online',
+  'kopi.pw',
+  'orgz.top',
+  'vz.gay',
+] as const;
+
+export function isTrustedVzEcosystemTargetUrl(rawTargetUrl?: string | null): boolean {
+  const trimmed = (rawTargetUrl || '').trim();
+  if (!trimmed) return false;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (isPublicShortlinkSurfaceHost(host)) return false;
+    if (BUILTIN_TRUSTED_EXACT_HOSTS.has(host)) return true;
+    for (const base of VZ_BUILDER_TENANT_WILDCARD_BASES) {
+      if (host === base || host.endsWith(`.${base}`)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Public shortlink surfaces that must NEVER bypass Turnstile via Origin header.
@@ -276,7 +312,7 @@ export function buildVzEcosystemCorsHeaders(
     Vary: 'Origin',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Authorization, X-VZ-Ecosystem-Key, X-VZ-Relay-Token',
+      'Content-Type, Authorization, X-VZ-Ecosystem-Key, X-VZ-Relay-Token, X-VZ-Actor-Email',
     'Access-Control-Max-Age': '86400',
   };
 }
@@ -344,6 +380,7 @@ export type ShortlinkAntiBotMode =
   | 'vz_ecosystem_api_key'
   | 'vz_ecosystem_origin'
   | 'vz_ecosystem_referer'
+  | 'vz_ecosystem_worker'
   | 'turnstile_verified'
   | 'local_dev_bypass';
 
@@ -372,6 +409,8 @@ export interface VerifyShortlinkAntiBotOptions {
   expectedRelayToken?: string | null;
   originHeader?: string | null;
   refererHeader?: string | null;
+  cfWorkerHeader?: string | null;
+  targetUrl?: string | null;
   extraAllowedOriginsCsv?: string | null;
   turnstileToken?: string | null;
   turnstileSecretKey?: string | null;
@@ -519,6 +558,26 @@ export async function verifyShortlinkAntiBotGuard(
         ok: true,
         mode: 'vz_ecosystem_referer',
         trustedOrigin: trustedRefererOrigin,
+      };
+    }
+
+    // Path 4c: Server-to-server Cloudflare Worker call within VZ Ecosystem
+    // (e.g. builder.vz.gay Next.js OpenNext Worker calling links.vz.gay for official VZ Builder tenant URLs)
+    const cfWorkerDomain = (options.cfWorkerHeader || '').trim().toLowerCase();
+    const isUntrustedBrowserOrigin =
+      Boolean((options.originHeader || '').trim()) && !trustedOrigin;
+    if (
+      !isUntrustedBrowserOrigin &&
+      isTrustedVzEcosystemTargetUrl(options.targetUrl) &&
+      (cfWorkerDomain.endsWith('.vz.gay') ||
+        cfWorkerDomain === 'vz.gay' ||
+        cfWorkerDomain.endsWith('.workers.dev') ||
+        !options.originHeader)
+    ) {
+      return {
+        ok: true,
+        mode: 'vz_ecosystem_worker',
+        trustedOrigin: cfWorkerDomain ? `https://${cfWorkerDomain}` : 'https://builder.vz.gay',
       };
     }
   }
