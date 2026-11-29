@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Globe,
   Loader2,
+  MailPlus,
   RefreshCw,
   Server,
   ShieldAlert,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import { apiFetch } from '../utils/apiAuthClient';
 import type { EdgeDomainVerificationResponse } from '../utils/domainVerify';
 
@@ -55,6 +57,7 @@ interface MailDiagnosticsModalProps {
   lastSyncedAt: string | null;
   onRetryQueueSync: () => Promise<void>;
   onPullAndPurge: () => Promise<void>;
+  onOpenAliasTest?: () => void;
 }
 
 export function MailDiagnosticsModal({
@@ -68,6 +71,7 @@ export function MailDiagnosticsModal({
   lastSyncedAt,
   onRetryQueueSync,
   onPullAndPurge,
+  onOpenAliasTest,
 }: MailDiagnosticsModalProps) {
   const [activeTab, setActiveTab] = useState<'inbound' | 'dns'>(initialTab);
   const [loadingDiag, setLoadingDiag] = useState(false);
@@ -78,6 +82,13 @@ export function MailDiagnosticsModal({
   const [loadingDns, setLoadingDns] = useState(false);
   const [dnsError, setDnsError] = useState<string | null>(null);
   const [dnsResult, setDnsResult] = useState<EdgeDomainVerificationResponse | null>(null);
+
+  useModalBackHandler({
+    isOpen: open,
+    onClose,
+    lockBodyScroll: true,
+    id: 'mail-diagnostics',
+  });
 
   useEffect(() => {
     if (open) {
@@ -428,6 +439,23 @@ export function MailDiagnosticsModal({
                   >
                     {lang === 'id' ? 'Tarik & Purge Sekarang' : 'Pull & Purge Now'}
                   </button>
+                  {onOpenAliasTest && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAliasTest();
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-[#171B24] border border-slate-200 dark:border-[#2A303E] hover:bg-slate-100 dark:hover:bg-[#1F2532] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <MailPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>
+                        {lang === 'id'
+                          ? 'Uji Routing Alias (+/.)'
+                          : 'Test Alias Routing (+/.)'}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
 

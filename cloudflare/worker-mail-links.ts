@@ -30,7 +30,10 @@ import {
   resolveCanonicalEmail,
   sanitizeHandle,
 } from '../src/utils/mailIdentity.ts';
-import { runWorkerAuthMiddleware } from '../src/utils/workerAuthMiddleware.ts';
+import {
+  resolveWorkerEcosystemAuth0ClientIds,
+  runWorkerAuthMiddleware,
+} from '../src/utils/workerAuthMiddleware.ts';
 import {
   generateSecureId,
   isValidEmailAddress,
@@ -92,12 +95,34 @@ import {
   type SeoMetadataPayload,
   type SeoRouteKind,
 } from '../src/utils/seoConfig.ts';
-import { isLocalDevHostname } from '../src/utils/auth0JwtVerify.ts';
+import {
+  isLocalDevHostname,
+  isVerifiedAdminAuth,
+} from '../src/utils/auth0JwtVerify.ts';
 import {
   buildVzEcosystemCorsHeaders,
   resolveTurnstileSecretKey,
   verifyShortlinkAntiBotGuard,
 } from '../src/utils/turnstileVerify.ts';
+import {
+  MAX_BLOCKLIST_RULES_PER_USER,
+  MAX_REPORT_DETAILS_CHARS,
+  computeAbuseReportCounts,
+  doesSenderMatchBlockRule,
+  hashReporterIp,
+  isValidReportCategory,
+  isValidReportService,
+  isValidReportStatus,
+  normalizeAbuseReportTarget,
+  normalizeBlockPattern,
+  type AbuseReportCategory,
+  type AbuseReportRecord,
+  type AbuseReportService,
+  type AbuseReportStatus,
+  type AbuseReportTargetType,
+  type BlockMatchType,
+  type MailBlockRule,
+} from '../src/utils/blockReportModel.ts';
 
 export interface CloudflareImagesTransformResult {
   response(): Response;
@@ -147,6 +172,7 @@ export interface WorkerEnv {
   AUTH0_DOMAIN?: string;
   AUTH0_MAIL_CLIENT_ID?: string;
   AUTH0_LINKS_CLIENT_ID?: string;
+  AUTH0_ECOSYSTEM_CLIENT_IDS?: string;
   ALLOW_LOCAL_DEV_AUTH?: string;
   ACCOUNT_DASHBOARD_URL?: string;
   SPONSOR_DOMAIN?: string;
@@ -161,7 +187,9 @@ export interface WorkerEnv {
   TURNSTILE_SECRET?: string;
   TURNSTILE_HOSTNAMES?: string;
   VZ_ECOSYSTEM_API_KEY?: string;
+  VZ_ECOSYSTEM_API_KEYS?: string;
   VZ_ECOSYSTEM_ALLOWED_ORIGINS?: string;
+  ADMIN_OWNER_EMAIL?: string;
 }
 
 type OutboundProviderId = 'cpanel_relay' | 'resend' | 'brevo' | 'cloudflare' | 'none';
@@ -1196,12 +1224,38 @@ const D1_BOOTSTRAP_STATEMENTS: readonly string[] = [
     deleted_at TEXT NOT NULL,
     unlock_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS mail_blocklist (
+    id TEXT PRIMARY KEY,
+    owner_user TEXT NOT NULL,
+    match_type TEXT NOT NULL,
+    pattern TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(owner_user, match_type, pattern)
+  )`,
+  `CREATE TABLE IF NOT EXISTS abuse_reports (
+    id TEXT PRIMARY KEY,
+    service TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_value TEXT NOT NULL,
+    category TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    reporter_user TEXT NOT NULL DEFAULT 'anonymous',
+    reporter_ip_hash TEXT NOT NULL DEFAULT 'unknown',
+    status TEXT NOT NULL DEFAULT 'open',
+    admin_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_bio_pages_user ON bio_pages(username, page_slug)`,
   `CREATE INDEX IF NOT EXISTS idx_bio_links_page ON bio_links(page_id, sort_order)`,
   `CREATE INDEX IF NOT EXISTS idx_bio_avatars_user ON bio_avatars(username, page_slug)`,
   `CREATE INDEX IF NOT EXISTS idx_shortlinks_owner_created ON shortlinks(owner_user, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_recycle_bin_owner ON links_recycle_bin(owner_user, deleted_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_recycle_bin_expires ON links_recycle_bin(expires_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_mail_blocklist_owner ON mail_blocklist(owner_user, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_abuse_reports_status_created ON abuse_reports(status, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_abuse_reports_service_created ON abuse_reports(service, created_at DESC)`,
 ];
 
 /**
@@ -1258,7 +1312,7 @@ async function ensureLinksD1Schema(env: WorkerEnv): Promise<boolean> {
         }
 
         d1SchemaReady = true;
-        logInfo('d1_schema_bootstrapped', { tables: 7, migratedCols: alterStmts.length });
+        logInfo('d1_schema_bootstrapped', { tables: 9, migratedCols: alterStmts.length });
         return true;
       } catch (err) {
         logError('d1_schema_bootstrap_failed', err);
@@ -1645,6 +1699,451 @@ async function deleteShortlinkRecord(
     }
   }
   return { deleted: true, record: existing };
+}
+
+async function forceDeleteShortlinkByAdmin(
+  env: WorkerEnv,
+  rawSlug: string
+): Promise<{ deleted: boolean; slug: string }> {
+  const slug = sanitizeShortlinkSlugInput(rawSlug);
+  if (!slug) return { deleted: false, slug: '' };
+  const existing = await getShortlinkRecord(env, slug);
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      await env.LINKS_DB.prepare('DELETE FROM shortlinks WHERE slug = ?').bind(slug).run();
+    } catch (err) {
+      logError('d1_admin_delete_shortlink_failed', err, { slug });
+    }
+  }
+  if (env.LINKS_KV) {
+    await env.LINKS_KV.delete(`short:${slug}`);
+    if (existing?.ownerUser) {
+      const idx = await env.LINKS_KV.get<string[]>(`short_idx:${existing.ownerUser}`, 'json');
+      if (Array.isArray(idx)) {
+        await env.LINKS_KV.put(
+          `short_idx:${existing.ownerUser}`,
+          JSON.stringify(idx.filter((s) => s !== slug))
+        );
+      }
+    }
+  }
+  return { deleted: Boolean(existing), slug };
+}
+
+// ---------------------------------------------------------------------------
+// Mail Blocklist (D1 Primary + MAIL_TRANSIT_KV Edge Cache)
+// ---------------------------------------------------------------------------
+
+function buildBlocklistKvKey(ownerUser: string): string {
+  return `blocklist:${sanitizeHandle(ownerUser)}`;
+}
+
+async function syncMailBlocklistKv(
+  env: WorkerEnv,
+  ownerUser: string,
+  rules: MailBlockRule[]
+): Promise<void> {
+  if (!env.MAIL_TRANSIT_KV) return;
+  try {
+    await env.MAIL_TRANSIT_KV.put(buildBlocklistKvKey(ownerUser), JSON.stringify(rules));
+  } catch (err) {
+    logError('kv_sync_mail_blocklist_failed', err, { ownerUser });
+  }
+}
+
+async function listMailBlocklist(env: WorkerEnv, ownerUser: string): Promise<MailBlockRule[]> {
+  const safeOwner = sanitizeHandle(ownerUser);
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      const res = await env.LINKS_DB.prepare(
+        `SELECT id, owner_user, match_type, pattern, reason, created_at
+         FROM mail_blocklist
+         WHERE owner_user = ?
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+        .bind(safeOwner, MAX_BLOCKLIST_RULES_PER_USER)
+        .all<{
+          id: string;
+          owner_user: string;
+          match_type: string;
+          pattern: string;
+          reason: string;
+          created_at: string;
+        }>();
+      const rows = (res.results || []).map((row) => ({
+        id: row.id,
+        ownerUser: row.owner_user,
+        matchType: (row.match_type === 'domain' ? 'domain' : 'email') as BlockMatchType,
+        pattern: row.pattern,
+        reason: row.reason || '',
+        createdAt: row.created_at,
+      }));
+      return rows;
+    } catch (err) {
+      logError('d1_list_mail_blocklist_failed', err, { ownerUser: safeOwner });
+    }
+  }
+
+  if (env.MAIL_TRANSIT_KV) {
+    try {
+      const cached = await env.MAIL_TRANSIT_KV.get<MailBlockRule[]>(
+        buildBlocklistKvKey(safeOwner),
+        'json'
+      );
+      if (Array.isArray(cached)) {
+        return cached;
+      }
+    } catch (err) {
+      logError('kv_list_mail_blocklist_failed', err, { ownerUser: safeOwner });
+    }
+  }
+
+  return [];
+}
+
+async function addMailBlockRule(
+  env: WorkerEnv,
+  ownerUser: string,
+  matchType: BlockMatchType,
+  pattern: string,
+  reason: string
+): Promise<{ ok: true; rule: MailBlockRule; duplicate: boolean; total: number } | { ok: false; error: string; status: number }> {
+  const safeOwner = sanitizeHandle(ownerUser);
+  const existing = await listMailBlocklist(env, safeOwner);
+  const already = existing.find((r) => r.matchType === matchType && r.pattern === pattern);
+  if (already) {
+    await syncMailBlocklistKv(env, safeOwner, existing);
+    return { ok: true, rule: already, duplicate: true, total: existing.length };
+  }
+  if (existing.length >= MAX_BLOCKLIST_RULES_PER_USER) {
+    return {
+      ok: false,
+      error: `Batas maksimum ${MAX_BLOCKLIST_RULES_PER_USER} aturan blokir per akun telah tercapai.`,
+      status: 400,
+    };
+  }
+
+  const rule: MailBlockRule = {
+    id: generateSecureId('blk'),
+    ownerUser: safeOwner,
+    matchType,
+    pattern,
+    reason: stripHeaderInjection(reason, 200),
+    createdAt: new Date().toISOString(),
+  };
+
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      await env.LINKS_DB.prepare(
+        `INSERT INTO mail_blocklist (id, owner_user, match_type, pattern, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+        .bind(rule.id, rule.ownerUser, rule.matchType, rule.pattern, rule.reason, rule.createdAt)
+        .run();
+    } catch (err) {
+      logError('d1_add_mail_block_rule_failed', err, { ownerUser: safeOwner, pattern });
+    }
+  }
+
+  const nextRules = [rule, ...existing];
+  await syncMailBlocklistKv(env, safeOwner, nextRules);
+  return { ok: true, rule, duplicate: false, total: nextRules.length };
+}
+
+async function removeMailBlockRule(
+  env: WorkerEnv,
+  ownerUser: string,
+  ruleId: string
+): Promise<{ deleted: boolean; remaining: number }> {
+  const safeOwner = sanitizeHandle(ownerUser);
+  const existing = await listMailBlocklist(env, safeOwner);
+  const target = existing.find((r) => r.id === ruleId);
+  if (!target) {
+    return { deleted: false, remaining: existing.length };
+  }
+
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      await env.LINKS_DB.prepare(
+        'DELETE FROM mail_blocklist WHERE id = ? AND owner_user = ?'
+      )
+        .bind(ruleId, safeOwner)
+        .run();
+    } catch (err) {
+      logError('d1_delete_mail_block_rule_failed', err, { ownerUser: safeOwner, ruleId });
+    }
+  }
+
+  const nextRules = existing.filter((r) => r.id !== ruleId);
+  await syncMailBlocklistKv(env, safeOwner, nextRules);
+  return { deleted: true, remaining: nextRules.length };
+}
+
+/**
+ * Fast edge lookup for Cloudflare Email Routing (`email()` handler) and simulate-inbound.
+ * Checks `MAIL_TRANSIT_KV` first for sub-millisecond evaluation, falling back to D1 if KV is cold.
+ */
+async function isSenderBlockedForUser(
+  env: WorkerEnv,
+  canonicalUser: string,
+  fromAddress: string
+): Promise<MailBlockRule | null> {
+  const safeOwner = sanitizeHandle(canonicalUser);
+  let rules: MailBlockRule[] | null = null;
+
+  if (env.MAIL_TRANSIT_KV) {
+    try {
+      const cached = await env.MAIL_TRANSIT_KV.get<MailBlockRule[]>(
+        buildBlocklistKvKey(safeOwner),
+        'json'
+      );
+      if (Array.isArray(cached)) {
+        rules = cached;
+      }
+    } catch (err) {
+      logError('kv_edge_blocklist_read_failed', err, { canonicalUser: safeOwner });
+    }
+  }
+
+  if (rules === null) {
+    rules = await listMailBlocklist(env, safeOwner);
+    if (rules.length > 0) {
+      await syncMailBlocklistKv(env, safeOwner, rules);
+    }
+  }
+
+  return rules.find((rule) => doesSenderMatchBlockRule(fromAddress, rule)) || null;
+}
+
+// ---------------------------------------------------------------------------
+// Abuse Reports (D1 Primary + LINKS_KV Fallback + Hourly IP-Hash Rate Limit)
+// ---------------------------------------------------------------------------
+
+const ABUSE_REPORT_HOURLY_LIMIT = 10;
+
+async function checkAbuseReportRateLimit(env: WorkerEnv, ipHash: string): Promise<boolean> {
+  if (!ipHash) return true;
+  const kv = env.LINKS_KV || env.MAIL_TRANSIT_KV;
+  if (!kv) return true;
+  const hourBucket = new Date().toISOString().slice(0, 13);
+  const key = `rl:report:${ipHash}:${hourBucket}`;
+  try {
+    const raw = await kv.get(key);
+    const current = raw ? Math.max(0, parseInt(raw, 10) || 0) : 0;
+    if (current >= ABUSE_REPORT_HOURLY_LIMIT) {
+      return false;
+    }
+    await kv.put(key, String(current + 1), { expirationTtl: 3660 });
+    return true;
+  } catch (err) {
+    logError('kv_report_ratelimit_failed', err);
+    return true;
+  }
+}
+
+interface D1AbuseReportRow {
+  id: string;
+  service: string;
+  target_type: string;
+  target_value: string;
+  category: string;
+  details: string;
+  reporter_user: string;
+  reporter_ip_hash: string;
+  status: string;
+  admin_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapD1ReportRow(row: D1AbuseReportRow): AbuseReportRecord {
+  const safeTargetType: AbuseReportTargetType =
+    row.target_type === 'sender_email' ||
+    row.target_type === 'sender_domain' ||
+    row.target_type === 'bio_page'
+      ? row.target_type
+      : 'shortlink_slug';
+  return {
+    id: row.id,
+    service: (isValidReportService(row.service) ? row.service : 'vz_links_shortlink') as AbuseReportService,
+    targetType: safeTargetType,
+    targetValue: row.target_value,
+    category: (isValidReportCategory(row.category) ? row.category : 'other') as AbuseReportCategory,
+    details: row.details || '',
+    reporterUser: row.reporter_user || 'anonymous',
+    reporterIpHash: row.reporter_ip_hash || 'unknown',
+    status: (isValidReportStatus(row.status) ? row.status : 'open') as AbuseReportStatus,
+    adminNote: row.admin_note || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+  };
+}
+
+async function saveAbuseReport(env: WorkerEnv, report: AbuseReportRecord): Promise<void> {
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      await env.LINKS_DB.prepare(
+        `INSERT INTO abuse_reports (
+          id, service, target_type, target_value,
+          category, details, reporter_user, reporter_ip_hash,
+          status, admin_note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          report.id,
+          report.service,
+          report.targetType,
+          report.targetValue,
+          report.category,
+          report.details,
+          report.reporterUser,
+          report.reporterIpHash,
+          report.status,
+          report.adminNote,
+          report.createdAt,
+          report.updatedAt
+        )
+        .run();
+    } catch (err) {
+      logError('d1_save_abuse_report_failed', err, { reportId: report.id });
+    }
+  }
+
+  if (env.LINKS_KV) {
+    try {
+      await env.LINKS_KV.put(`report:${report.id}`, JSON.stringify(report));
+      const idx = (await env.LINKS_KV.get<string[]>('report_idx:all', 'json')) || [];
+      const nextIdx = [report.id, ...idx.filter((id) => id !== report.id)].slice(0, 300);
+      await env.LINKS_KV.put('report_idx:all', JSON.stringify(nextIdx));
+    } catch (err) {
+      logError('kv_save_abuse_report_failed', err, { reportId: report.id });
+    }
+  }
+}
+
+async function listAbuseReports(
+  env: WorkerEnv,
+  filters?: { status?: AbuseReportStatus | 'all'; service?: AbuseReportService | 'all'; limit?: number }
+): Promise<{ items: AbuseReportRecord[]; allItems: AbuseReportRecord[] }> {
+  const limit = Math.min(200, Math.max(1, filters?.limit ?? 100));
+  let allItems: AbuseReportRecord[] = [];
+
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      const res = await env.LINKS_DB.prepare(
+        `SELECT id, service, target_type, target_value,
+                category, details, reporter_user, reporter_ip_hash,
+                status, admin_note, created_at, updated_at
+         FROM abuse_reports
+         ORDER BY created_at DESC
+         LIMIT 300`
+      ).all<D1AbuseReportRow>();
+      allItems = (res.results || []).map(mapD1ReportRow);
+    } catch (err) {
+      logError('d1_list_abuse_reports_failed', err);
+    }
+  } else if (env.LINKS_KV) {
+    try {
+      const idx = (await env.LINKS_KV.get<string[]>('report_idx:all', 'json')) || [];
+      const fetched = await Promise.all(
+        idx.slice(0, 200).map((id) => env.LINKS_KV!.get<AbuseReportRecord>(`report:${id}`, 'json'))
+      );
+      allItems = fetched.filter((x): x is AbuseReportRecord => Boolean(x && x.id));
+    } catch (err) {
+      logError('kv_list_abuse_reports_failed', err);
+    }
+  }
+
+  const filtered = allItems
+    .filter((item) => {
+      if (filters?.status && filters.status !== 'all' && item.status !== filters.status) {
+        return false;
+      }
+      if (filters?.service && filters.service !== 'all' && item.service !== filters.service) {
+        return false;
+      }
+      return true;
+    })
+    .slice(0, limit);
+
+  return { items: filtered, allItems };
+}
+
+async function getAbuseReportById(
+  env: WorkerEnv,
+  reportId: string
+): Promise<AbuseReportRecord | null> {
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      const row = await env.LINKS_DB.prepare(
+        `SELECT id, service, target_type, target_value,
+                category, details, reporter_user, reporter_ip_hash,
+                status, admin_note, created_at, updated_at
+         FROM abuse_reports
+         WHERE id = ?`
+      )
+        .bind(reportId)
+        .first<D1AbuseReportRow>();
+      if (row) return mapD1ReportRow(row);
+    } catch (err) {
+      logError('d1_get_abuse_report_failed', err, { reportId });
+    }
+  }
+
+  if (env.LINKS_KV) {
+    try {
+      const item = await env.LINKS_KV.get<AbuseReportRecord>(`report:${reportId}`, 'json');
+      if (item && item.id) return item;
+    } catch (err) {
+      logError('kv_get_abuse_report_failed', err, { reportId });
+    }
+  }
+
+  return null;
+}
+
+async function updateAbuseReportRecord(
+  env: WorkerEnv,
+  reportId: string,
+  patch: { status?: AbuseReportStatus; adminNote?: string }
+): Promise<AbuseReportRecord | null> {
+  const existing = await getAbuseReportById(env, reportId);
+  if (!existing) return null;
+
+  const updated: AbuseReportRecord = {
+    ...existing,
+    status: patch.status ?? existing.status,
+    adminNote:
+      typeof patch.adminNote === 'string'
+        ? stripHeaderInjection(patch.adminNote, 400)
+        : existing.adminNote,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      await env.LINKS_DB.prepare(
+        `UPDATE abuse_reports
+         SET status = ?, admin_note = ?, updated_at = ?
+         WHERE id = ?`
+      )
+        .bind(updated.status, updated.adminNote, updated.updatedAt, updated.id)
+        .run();
+    } catch (err) {
+      logError('d1_update_abuse_report_failed', err, { reportId });
+    }
+  }
+
+  if (env.LINKS_KV) {
+    try {
+      await env.LINKS_KV.put(`report:${updated.id}`, JSON.stringify(updated));
+    } catch (err) {
+      logError('kv_update_abuse_report_failed', err, { reportId });
+    }
+  }
+
+  return updated;
 }
 
 async function incrementShortlinkClick(env: WorkerEnv, slug: string): Promise<void> {
@@ -2622,7 +3121,11 @@ async function handleApiRequest(
           resolveTurnstileSecretKey(env.TURNSTILE_SECRET_KEY, env.TURNSTILE_SECRET)
         ),
         turnstileHostnamesConfigured: Boolean((env.TURNSTILE_HOSTNAMES || '').trim()),
-        vzEcosystemApiKeyConfigured: Boolean(env.VZ_ECOSYSTEM_API_KEY),
+        vzEcosystemApiKeyConfigured: Boolean(
+          (env.VZ_ECOSYSTEM_API_KEY || '').trim() || (env.VZ_ECOSYSTEM_API_KEYS || '').trim()
+        ),
+        vzEcosystemSsoCrossAppEnabled: true,
+        vzEcosystemAuth0ClientCount: resolveWorkerEcosystemAuth0ClientIds(env).length,
       },
       timestamp: new Date().toISOString(),
     });
@@ -2633,7 +3136,8 @@ async function handleApiRequest(
   if (!authMiddleware.ok) {
     return attachCorsHeaders(authMiddleware.response, shortlinkCorsHeaders);
   }
-  const { requireOwnership, requireAuthenticatedUser } = authMiddleware.context;
+  const { auth: verifiedAuth, requireOwnership, requireAuthenticatedUser } =
+    authMiddleware.context;
 
   // 1. GET /api/mail/queue?username=fadhil[&metaOnly=1]
   if (url.pathname === '/api/mail/queue' && request.method === 'GET') {
@@ -2895,6 +3399,23 @@ async function handleApiRequest(
     ]);
     const ownershipDenied = requireOwnership(resolved.canonicalUsername);
     if (ownershipDenied) return ownershipDenied;
+
+    const matchedBlock = await isSenderBlockedForUser(
+      env,
+      resolved.canonicalUsername,
+      fromAddress
+    );
+    if (matchedBlock) {
+      return jsonResponse(
+        {
+          ok: false,
+          blocked: true,
+          matchedRule: matchedBlock,
+          error: `Pengirim ${fromAddress} diblokir oleh aturan ${matchedBlock.matchType === 'domain' ? `domain @${matchedBlock.pattern}` : matchedBlock.pattern} (SMTP 550).`,
+        },
+        403
+      );
+    }
 
     const now = new Date();
     const packetId = generateSecureId('cf-pkt');
@@ -3684,27 +4205,37 @@ async function handleApiRequest(
       );
     }
 
-    const ownerUser =
+    const requestedOwnerUser =
       typeof parsed.data.ownerUser === 'string' && parsed.data.ownerUser.trim()
         ? sanitizeHandle(parsed.data.ownerUser)
         : null;
+    let ownerUser: string | null = requestedOwnerUser;
 
     let hasVerifiedAuth0Sso = false;
     const rawAuthHeader = (request.headers.get('Authorization') || '').trim();
-    if (ownerUser) {
-      const authCheck = await requireAuthenticatedUser(ownerUser);
+    const hasBearerHeader = /^bearer\s+/i.test(rawAuthHeader);
+    const ecosystemAuthOptions = {
+      allowEcosystemClientIds: true,
+      allowOpaqueUserinfoFallback: true,
+    };
+
+    if (requestedOwnerUser || hasBearerHeader) {
+      const authCheck = await requireAuthenticatedUser(
+        requestedOwnerUser || undefined,
+        ecosystemAuthOptions
+      );
       if (!authCheck.ok) {
         return attachCorsHeaders(authCheck.response, shortlinkCorsHeaders);
       }
       hasVerifiedAuth0Sso =
-        authCheck.auth.mode === 'auth0_jwt' || authCheck.auth.mode === 'relay_token';
-    } else if (/^bearer\s+/i.test(rawAuthHeader)) {
-      const authCheck = await requireAuthenticatedUser();
-      if (!authCheck.ok) {
-        return attachCorsHeaders(authCheck.response, shortlinkCorsHeaders);
+        authCheck.auth.mode === 'auth0_jwt' ||
+        authCheck.auth.mode === 'auth0_userinfo' ||
+        authCheck.auth.mode === 'relay_token';
+      // Automatically bind shortlink to the verified SSO user's links.vz.gay account
+      // when created from sibling VZ apps (builder, desk, files, etc.) with a Bearer SSO token.
+      if (!ownerUser && authCheck.auth.user?.canonicalUsername) {
+        ownerUser = authCheck.auth.user.canonicalUsername;
       }
-      hasVerifiedAuth0Sso =
-        authCheck.auth.mode === 'auth0_jwt' || authCheck.auth.mode === 'relay_token';
     }
 
     const clientIp =
@@ -3712,13 +4243,16 @@ async function handleApiRequest(
       request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
       null;
 
+    const refererHeader = request.headers.get('Referer');
     const antiBot = await verifyShortlinkAntiBotGuard({
       hasVerifiedAuth0Sso,
       ecosystemKeyHeader: request.headers.get('X-VZ-Ecosystem-Key'),
       expectedEcosystemApiKey: env.VZ_ECOSYSTEM_API_KEY,
+      expectedEcosystemApiKeysCsv: env.VZ_ECOSYSTEM_API_KEYS,
       relayTokenHeader: request.headers.get('X-VZ-Relay-Token'),
       expectedRelayToken: env.RELAY_AUTH_TOKEN,
       originHeader: request.headers.get('Origin'),
+      refererHeader,
       extraAllowedOriginsCsv: env.VZ_ECOSYSTEM_ALLOWED_ORIGINS,
       turnstileToken: String(
         parsed.data.turnstileToken ?? parsed.data['cf-turnstile-response'] ?? ''
@@ -3733,10 +4267,21 @@ async function handleApiRequest(
     });
 
     if (!antiBot.ok) {
+      let refererHost: string | null = null;
+      if (refererHeader) {
+        try {
+          refererHost = new URL(refererHeader).hostname.toLowerCase();
+        } catch {
+          refererHost = null;
+        }
+      }
       logInfo('shortlink_antibot_rejected', {
         status: antiBot.status,
         errorCodes: antiBot.errorCodes || [],
         origin: request.headers.get('Origin') || null,
+        refererHost,
+        hasAuthHeader: Boolean(rawAuthHeader),
+        hasEcosystemKey: Boolean(request.headers.get('X-VZ-Ecosystem-Key')),
         host: url.hostname,
       });
       return jsonResponse(
@@ -3758,7 +4303,10 @@ async function handleApiRequest(
       });
     }
 
-    if (antiBot.mode === 'vz_ecosystem_origin' && clientIp) {
+    if (
+      (antiBot.mode === 'vz_ecosystem_origin' || antiBot.mode === 'vz_ecosystem_referer') &&
+      clientIp
+    ) {
       const allowedBurst = await checkShortlinkOriginBurstLimit(env, clientIp);
       if (!allowedBurst) {
         return jsonResponse(
@@ -4709,6 +5257,342 @@ async function handleApiRequest(
     }
   }
 
+  // 11. VZ Mail Blocklist Management (`/api/mail/blocklist` & `/api/mail/blocklist/:id`)
+  if (url.pathname === '/api/mail/blocklist' && request.method === 'GET') {
+    const ownerUser = sanitizeHandle(
+      url.searchParams.get('username') || verifiedAuth?.user?.canonicalUsername || ''
+    );
+    if (!ownerUser) {
+      return jsonResponse({ ok: false, error: 'Parameter username diperlukan.' }, 400);
+    }
+    const ownershipDenied = requireOwnership(ownerUser);
+    if (ownershipDenied) return ownershipDenied;
+
+    const items = await listMailBlocklist(env, ownerUser);
+    return jsonResponse({
+      ok: true,
+      ownerUser,
+      items,
+      total: items.length,
+    });
+  }
+
+  if (url.pathname === '/api/mail/blocklist' && request.method === 'POST') {
+    const parsed = await readBoundedJson<{
+      username?: string;
+      matchType?: string;
+      pattern?: string;
+      reason?: string;
+      note?: string;
+    }>(request);
+    if (!parsed.ok) {
+      return jsonResponse({ ok: false, error: parsed.error }, parsed.status);
+    }
+
+    const ownerUser = sanitizeHandle(
+      String(parsed.data.username || verifiedAuth?.user?.canonicalUsername || '')
+    );
+    if (!ownerUser) {
+      return jsonResponse({ ok: false, error: 'Username pemilik kotak masuk diperlukan.' }, 400);
+    }
+    const ownershipDenied = requireOwnership(ownerUser);
+    if (ownershipDenied) return ownershipDenied;
+
+    const requestedMatchType: BlockMatchType =
+      parsed.data.matchType === 'domain' ? 'domain' : 'email';
+    const normalizedPattern = normalizeBlockPattern(
+      requestedMatchType,
+      String(parsed.data.pattern || '')
+    );
+    if (!normalizedPattern) {
+      return jsonResponse(
+        {
+          ok: false,
+          error:
+            requestedMatchType === 'domain'
+              ? 'Format domain tidak valid (contoh: spammer.tld).'
+              : 'Format alamat email pengirim tidak valid.',
+        },
+        400
+      );
+    }
+
+    // Prevent user from accidentally locking out their own exact canonical mailbox address
+    const ownExactAddress = `${ownerUser}@${primaryDomain}`.toLowerCase();
+    if (requestedMatchType === 'email' && normalizedPattern === ownExactAddress) {
+      return jsonResponse(
+        { ok: false, error: 'Tidak dapat memblokir alamat email utama Anda sendiri.' },
+        400
+      );
+    }
+
+    const added = await addMailBlockRule(
+      env,
+      ownerUser,
+      requestedMatchType,
+      normalizedPattern,
+      String(parsed.data.reason || parsed.data.note || '')
+    );
+    if (!added.ok) {
+      return jsonResponse({ ok: false, error: added.error }, added.status);
+    }
+
+    logInfo('mail_block_rule_added', {
+      ownerUser,
+      matchType: added.rule.matchType,
+      duplicate: added.duplicate,
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        rule: added.rule,
+        duplicate: added.duplicate,
+        total: added.total,
+      },
+      added.duplicate ? 200 : 201
+    );
+  }
+
+  const blocklistDeleteMatch = url.pathname.match(/^\/api\/mail\/blocklist\/([a-zA-Z0-9_-]{4,64})$/);
+  if (blocklistDeleteMatch && request.method === 'DELETE') {
+    const ruleId = blocklistDeleteMatch[1];
+    const ownerUser = sanitizeHandle(
+      url.searchParams.get('username') || verifiedAuth?.user?.canonicalUsername || ''
+    );
+    if (!ownerUser) {
+      return jsonResponse({ ok: false, error: 'Parameter username diperlukan.' }, 400);
+    }
+    const ownershipDenied = requireOwnership(ownerUser);
+    if (ownershipDenied) return ownershipDenied;
+
+    const removed = await removeMailBlockRule(env, ownerUser, ruleId);
+    if (!removed.deleted) {
+      return jsonResponse({ ok: false, error: 'Aturan blokir tidak ditemukan.' }, 404);
+    }
+
+    return jsonResponse({
+      ok: true,
+      deleted: true,
+      id: ruleId,
+      remaining: removed.remaining,
+    });
+  }
+
+  // 12. Abuse & Spam Reporting (`POST /api/reports`) — VZ Mail + VZ Links (Shortlink & Bio)
+  if (url.pathname === '/api/reports' && request.method === 'POST') {
+    const parsed = await readBoundedJson<{
+      service?: string;
+      targetValue?: string;
+      category?: string;
+      details?: string;
+    }>(request);
+    if (!parsed.ok) {
+      return jsonResponse({ ok: false, error: parsed.error }, parsed.status);
+    }
+
+    const rawService = String(parsed.data.service || '').trim();
+    if (!isValidReportService(rawService)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'Layanan laporan tidak valid (gunakan vz_mail, vz_links_shortlink, atau vz_links_bio).',
+        },
+        400
+      );
+    }
+
+    const rawCategory = String(parsed.data.category || '').trim();
+    if (!isValidReportCategory(rawCategory)) {
+      return jsonResponse(
+        { ok: false, error: 'Kategori laporan tidak valid.' },
+        400
+      );
+    }
+
+    let reporterUser = 'anonymous';
+    if (rawService === 'vz_mail') {
+      const authCheck = await requireAuthenticatedUser();
+      if (!authCheck.ok) return authCheck.response;
+      reporterUser = authCheck.auth.user?.canonicalUsername || 'local-dev';
+    } else if (request.headers.get('Authorization')?.trim()) {
+      const optionalAuth = await requireAuthenticatedUser(undefined, {
+        allowEcosystemClientIds: true,
+        allowOpaqueUserinfoFallback: true,
+      });
+      if (optionalAuth.ok && optionalAuth.auth.user?.canonicalUsername) {
+        reporterUser = optionalAuth.auth.user.canonicalUsername;
+      }
+    }
+
+    const normalizedTarget = normalizeAbuseReportTarget(
+      rawService,
+      String(parsed.data.targetValue || '')
+    );
+    if (!normalizedTarget) {
+      return jsonResponse(
+        { ok: false, error: 'Target laporan tidak valid untuk layanan yang dipilih.' },
+        400
+      );
+    }
+
+    const clientIp =
+      request.headers.get('CF-Connecting-IP') ||
+      request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+      'unknown';
+    const ipHash = await hashReporterIp(clientIp);
+    const allowed = await checkAbuseReportRateLimit(env, ipHash);
+    if (!allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'Terlalu banyak laporan dari koneksi Anda. Silakan coba lagi dalam 1 jam.',
+        },
+        429
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const report: AbuseReportRecord = {
+      id: generateSecureId('rep'),
+      service: rawService,
+      targetType: normalizedTarget.targetType,
+      targetValue: normalizedTarget.targetValue,
+      category: rawCategory,
+      details: stripHeaderInjection(
+        String(parsed.data.details || ''),
+        MAX_REPORT_DETAILS_CHARS
+      ),
+      reporterUser,
+      reporterIpHash: ipHash,
+      status: 'open',
+      adminNote: '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await saveAbuseReport(env, report);
+    logInfo('abuse_report_created', {
+      reportId: report.id,
+      service: report.service,
+      category: report.category,
+      authenticated: reporterUser !== 'anonymous',
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        report: {
+          id: report.id,
+          service: report.service,
+          targetType: report.targetType,
+          targetValue: report.targetValue,
+          category: report.category,
+          status: report.status,
+          createdAt: report.createdAt,
+        },
+      },
+      201
+    );
+  }
+
+  // 13. Admin Moderation Endpoints (`GET /api/admin/reports` & `PATCH /api/admin/reports/:id`)
+  if (url.pathname === '/api/admin/reports' && request.method === 'GET') {
+    if (!verifiedAuth || !isVerifiedAdminAuth(verifiedAuth, env.ADMIN_OWNER_EMAIL)) {
+      return jsonResponse(
+        { ok: false, error: 'Akses ditolak. Endpoint moderasi khusus akun Admin VZ.' },
+        403
+      );
+    }
+
+    const rawStatus = (url.searchParams.get('status') || 'all').trim();
+    const rawService = (url.searchParams.get('service') || 'all').trim();
+    const statusFilter: AbuseReportStatus | 'all' =
+      rawStatus === 'all' ? 'all' : isValidReportStatus(rawStatus) ? rawStatus : 'all';
+    const serviceFilter: AbuseReportService | 'all' =
+      rawService === 'all' ? 'all' : isValidReportService(rawService) ? rawService : 'all';
+
+    const { items, allItems } = await listAbuseReports(env, {
+      status: statusFilter,
+      service: serviceFilter,
+    });
+
+    return jsonResponse({
+      ok: true,
+      items,
+      counts: computeAbuseReportCounts(allItems),
+    });
+  }
+
+  const adminReportMatch = url.pathname.match(/^\/api\/admin\/reports\/([a-zA-Z0-9_-]{4,64})$/);
+  if (adminReportMatch && request.method === 'PATCH') {
+    if (!verifiedAuth || !isVerifiedAdminAuth(verifiedAuth, env.ADMIN_OWNER_EMAIL)) {
+      return jsonResponse(
+        { ok: false, error: 'Akses ditolak. Endpoint moderasi khusus akun Admin VZ.' },
+        403
+      );
+    }
+
+    const reportId = adminReportMatch[1];
+    const parsed = await readBoundedJson<{
+      status?: string;
+      adminNote?: string;
+      action?: string;
+    }>(request);
+    if (!parsed.ok) {
+      return jsonResponse({ ok: false, error: parsed.error }, parsed.status);
+    }
+
+    const existing = await getAbuseReportById(env, reportId);
+    if (!existing) {
+      return jsonResponse({ ok: false, error: 'Laporan tidak ditemukan.' }, 404);
+    }
+
+    let nextStatus: AbuseReportStatus | undefined;
+    if (typeof parsed.data.status === 'string' && parsed.data.status.trim()) {
+      const trimmedStatus = parsed.data.status.trim();
+      if (!isValidReportStatus(trimmedStatus)) {
+        return jsonResponse({ ok: false, error: 'Status moderasi tidak valid.' }, 400);
+      }
+      nextStatus = trimmedStatus;
+    }
+
+    let shortlinkDisabled = false;
+    if (
+      parsed.data.action === 'disable_shortlink' &&
+      existing.service === 'vz_links_shortlink'
+    ) {
+      const removed = await forceDeleteShortlinkByAdmin(env, existing.targetValue);
+      shortlinkDisabled = removed.deleted;
+      if (!nextStatus) {
+        nextStatus = 'resolved';
+      }
+    }
+
+    const defaultNote =
+      parsed.data.action === 'disable_shortlink' && !parsed.data.adminNote
+        ? `Shortlink imy.li/s/${existing.targetValue} dinonaktifkan oleh Admin.`
+        : parsed.data.adminNote;
+
+    const updated = await updateAbuseReportRecord(env, reportId, {
+      status: nextStatus,
+      adminNote: typeof defaultNote === 'string' ? defaultNote : undefined,
+    });
+
+    logInfo('admin_report_moderated', {
+      reportId,
+      status: updated?.status,
+      action: parsed.data.action || 'status_update',
+      shortlinkDisabled,
+    });
+
+    return jsonResponse({
+      ok: true,
+      report: updated,
+      shortlinkDisabled,
+    });
+  }
+
   return jsonResponse({ ok: false, error: 'Endpoint API tidak ditemukan.' }, 404);
 }
 
@@ -4929,6 +5813,20 @@ export default {
       }
 
       const resolved = canonicalizeImyRecipient(message.to);
+      const matchedBlockRule = await isSenderBlockedForUser(
+        env,
+        resolved.canonicalUser,
+        message.from
+      );
+      if (matchedBlockRule) {
+        message.setReject('550 5.7.1 Message rejected by recipient block policy.');
+        logInfo('inbound_email_rejected_blocked', {
+          canonicalUser: resolved.canonicalUser,
+          matchType: matchedBlockRule.matchType,
+          pattern: matchedBlockRule.pattern,
+        });
+        return;
+      }
       const packetId = generateSecureId('cf-in');
       const subject =
         stripHeaderInjection(message.headers.get('subject') || '(No Subject)', 250) ||

@@ -23,6 +23,12 @@ export type ApiAuthResult =
     }
   | {
       ok: true;
+      mode: 'auth0_userinfo';
+      user: VerifiedAuth0Identity;
+      isPrivileged: false;
+    }
+  | {
+      ok: true;
       mode: 'relay_token';
       user: null;
       isPrivileged: true;
@@ -45,6 +51,7 @@ export interface VerifyApiAuthOptions {
   expectedRelayToken?: string | null;
   auth0Domain?: string | null;
   allowedClientIds?: readonly string[];
+  allowOpaqueUserinfoFallback?: boolean;
   allowLocalDevFallback?: boolean;
 }
 
@@ -61,14 +68,49 @@ interface JwksCacheEntry {
 }
 
 const DEFAULT_AUTH0_DOMAIN = 'accounts.vz.gay';
+export const DEFAULT_ADMIN_OWNER_EMAIL = 'nabhanraflipratama.id@gmail.com';
 export const DEFAULT_AUTH0_CLIENT_IDS = [
-  'sn75KSPt8iU8RlhI5lCC6MY53yt85jy3', // VZ Mail
-  'BVT8uaChXUDLjuCDhtfPYXeSSWn6yuGa', // VZ Links
+  'sn75KSPt8iU8RlhI5lCC6MY53yt85jy3', // VZ Mail (SPA)
+  'BVT8uaChXUDLjuCDhtfPYXeSSWn6yuGa', // VZ Links (SPA)
 ] as const;
 
+/**
+ * Explicit allowlist of official VZ Ecosystem Auth0 Application Client IDs on `accounts.vz.gay`.
+ * Used strictly on cross-ecosystem shortlink creation (`POST /api/links/shortlinks`) so sibling
+ * VZ apps can authenticate users cleanly while Mail/Bio/Vault/PATCH/DELETE stay restricted to
+ * VZ Mail & VZ Links Client IDs.
+ */
+export const VZ_ECOSYSTEM_AUTH0_CLIENT_IDS = [
+  'BVT8uaChXUDLjuCDhtfPYXeSSWn6yuGa', // VZ Links (SPA)
+  'sn75KSPt8iU8RlhI5lCC6MY53yt85jy3', // VZ Mail (SPA)
+  '4IL73jyKVqyeEjCDCNwFppA1wPHbftsf', // VZ Web Builder & Blog (SPA)
+  'PqjsixbM2v5m1x9BWakveyXx8GuXj0Im', // VZ Apps Ecosystem (SPA)
+  'SD97tiMzc5D7oIrpVVWf6UN5xX0xjLBO', // VZ Desk (SPA)
+  'wxhySCLqtKPGy53uEVWvH2RumGdIp1DP', // VZ Files (SPA)
+  'wiYoK9oMli0JtMDpRGiDmBWch0AY5rOz', // VZ Games (SPA)
+  'bhUmdBGTt9Tw39USPrbjhmnfR2f0zaJt', // VZ Social (Regular Web App)
+  'BJn7iSsrE0vYFCXr0MubzG0x3RZ4tqxx', // WHMCS (Regular Web App)
+] as const;
+
+export function resolveEcosystemAuth0ClientIds(
+  extraClientIdsCsv?: string | null,
+  primaryClientIds: readonly string[] = DEFAULT_AUTH0_CLIENT_IDS
+): string[] {
+  const extra = (extraClientIdsCsv || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => /^[A-Za-z0-9_-]{8,128}$/.test(id));
+  const primary = primaryClientIds.map((id) => id.trim()).filter(Boolean);
+  return Array.from(new Set([...VZ_ECOSYSTEM_AUTH0_CLIENT_IDS, ...primary, ...extra]));
+}
+
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const USERINFO_CACHE_TTL_MS = 60 * 1000; // 60 seconds
+const USERINFO_CACHE_MAX_ENTRIES = 128;
+const USERINFO_FETCH_TIMEOUT_MS = 5000;
 const CLOCK_SKEW_SECONDS = 60;
 const jwksCache = new Map<string, JwksCacheEntry>();
+const userinfoCache = new Map<string, { fetchedAt: number; identity: VerifiedAuth0Identity }>();
 
 function base64UrlToUint8Array(input: string): Uint8Array {
   const padded = input.replace(/-/g, '+').replace(/_/g, '/');
@@ -305,6 +347,92 @@ export async function verifyAuth0IdTokenJwt(
   };
 }
 
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Verifies an Auth0 OIDC Access Token (opaque or JWE) directly against the server-configured
+ * Auth0 tenant's `/userinfo` endpoint (`https://accounts.vz.gay/userinfo`).
+ * Never accepts a client-supplied domain to prevent SSRF.
+ */
+export async function verifyAuth0OpaqueUserinfoToken(
+  token: string,
+  options: {
+    auth0Domain?: string | null;
+  } = {}
+): Promise<VerifiedAuth0Identity | null> {
+  const trimmed = token.trim();
+  if (trimmed.length < 16 || trimmed.length > 4096 || /[\s\r\n]/.test(trimmed)) {
+    return null;
+  }
+
+  const domain = (options.auth0Domain || DEFAULT_AUTH0_DOMAIN).trim().toLowerCase();
+  if (!domain || !/^[a-z0-9.-]+$/.test(domain)) {
+    return null;
+  }
+
+  const cacheKey = await sha256Hex(`${domain}:${trimmed}`);
+  const now = Date.now();
+  const cached = userinfoCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < USERINFO_CACHE_TTL_MS) {
+    return cached.identity;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), USERINFO_FETCH_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(`https://${domain}/userinfo`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${trimmed}`,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return null;
+    }
+
+    const profile = (await res.json().catch(() => null)) as {
+      sub?: unknown;
+      email?: unknown;
+      nickname?: unknown;
+      preferred_username?: unknown;
+      name?: unknown;
+    } | null;
+
+    if (!profile || typeof profile.sub !== 'string' || !profile.sub.trim()) {
+      return null;
+    }
+
+    const canonicalUsername = deriveCanonicalUsernameFromClaims(profile);
+    const identity: VerifiedAuth0Identity = {
+      sub: profile.sub.trim(),
+      email: typeof profile.email === 'string' ? profile.email.toLowerCase() : null,
+      canonicalUsername,
+      aud: 'auth0_userinfo',
+      iss: `https://${domain}/`,
+      exp: Math.floor(now / 1000) + Math.floor(USERINFO_CACHE_TTL_MS / 1000),
+    };
+
+    if (userinfoCache.size >= USERINFO_CACHE_MAX_ENTRIES) {
+      const oldestKey = userinfoCache.keys().next().value;
+      if (oldestKey) userinfoCache.delete(oldestKey);
+    }
+    userinfoCache.set(cacheKey, { fetchedAt: now, identity });
+    return identity;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function verifyApiRequestAuth(
   options: VerifyApiAuthOptions
 ): Promise<ApiAuthResult> {
@@ -315,10 +443,9 @@ export async function verifyApiRequestAuth(
   const relayHeaderToken = (options.relayTokenHeader || '').trim();
   const expectedRelay = (options.expectedRelayToken || '').trim();
 
-  // 1. Constant-time shared relay token (server-to-server / automation)
-  const candidateRelay = relayHeaderToken || (bearerToken && !bearerToken.includes('.') ? bearerToken : '');
-  if (expectedRelay && candidateRelay) {
-    const matched = await constantTimeSecretMatch(candidateRelay, expectedRelay);
+  // 1a. Explicit X-VZ-Relay-Token header (constant-time)
+  if (expectedRelay && relayHeaderToken) {
+    const matched = await constantTimeSecretMatch(relayHeaderToken, expectedRelay);
     if (matched) {
       return { ok: true, mode: 'relay_token', user: null, isPrivileged: true };
     }
@@ -329,7 +456,22 @@ export async function verifyApiRequestAuth(
     };
   }
 
-  // 2. Auth0 OIDC ID Token JWT verification (primary user authentication)
+  // 1b. Non-JWT Bearer token matching shared relay secret
+  if (expectedRelay && bearerToken && !bearerToken.includes('.')) {
+    const matched = await constantTimeSecretMatch(bearerToken, expectedRelay);
+    if (matched) {
+      return { ok: true, mode: 'relay_token', user: null, isPrivileged: true };
+    }
+    if (!options.allowOpaqueUserinfoFallback) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Token autentikasi relay tidak valid.',
+      };
+    }
+  }
+
+  // 2. Auth0 OIDC ID Token / RS256 JWT verification (primary user authentication)
   if (bearerToken && bearerToken.split('.').length === 3) {
     try {
       const identity = await verifyAuth0IdTokenJwt(bearerToken, {
@@ -345,10 +487,34 @@ export async function verifyApiRequestAuth(
         };
       }
     } catch {
+      if (!options.allowOpaqueUserinfoFallback) {
+        return {
+          ok: false,
+          status: 401,
+          error: 'Gagal memverifikasi sesi Auth0. Silakan login ulang.',
+        };
+      }
+    }
+    if (!options.allowOpaqueUserinfoFallback) {
       return {
         ok: false,
         status: 401,
-        error: 'Gagal memverifikasi sesi Auth0. Silakan login ulang.',
+        error: 'Token sesi Auth0 tidak valid atau sudah kedaluwarsa. Silakan login ulang.',
+      };
+    }
+  }
+
+  // 2b. Optional Auth0 `/userinfo` verification for opaque / JWE / access tokens on ecosystem endpoints
+  if (bearerToken && options.allowOpaqueUserinfoFallback) {
+    const userinfoIdentity = await verifyAuth0OpaqueUserinfoToken(bearerToken, {
+      auth0Domain: options.auth0Domain,
+    });
+    if (userinfoIdentity) {
+      return {
+        ok: true,
+        mode: 'auth0_userinfo',
+        user: userinfoIdentity,
+        isPrivileged: false,
       };
     }
     return {
@@ -397,6 +563,24 @@ export function assertCanonicalUserOwnership(
   return { ok: true };
 }
 
+/**
+ * Verifies whether an authenticated request belongs to the designated VZ platform admin
+ * (by verified Auth0 email match, privileged relay token, or local dev preview fallback).
+ */
+export function isVerifiedAdminAuth(
+  auth: Extract<ApiAuthResult, { ok: true }>,
+  configuredAdminEmail?: string | null
+): boolean {
+  if (auth.isPrivileged) {
+    return true;
+  }
+  const expectedEmail = (configuredAdminEmail || DEFAULT_ADMIN_OWNER_EMAIL)
+    .trim()
+    .toLowerCase();
+  if (!expectedEmail) return false;
+  return Boolean(auth.user?.email && auth.user.email.toLowerCase() === expectedEmail);
+}
+
 export type VerifiedApiAuth = Extract<ApiAuthResult, { ok: true }>;
 
 export type ApiRouteAuthPolicy = 'public' | 'conditional' | 'protected';
@@ -430,6 +614,9 @@ export function classifyApiRouteAuthPolicy(
   if (pathname === '/api/links/shortlinks' && upperMethod === 'GET' && !hasOwnerQueryParam) {
     return 'public';
   }
+  if (pathname === '/api/reports' && upperMethod === 'POST') {
+    return 'conditional';
+  }
   if (
     (pathname === '/api/links/shortlinks' && upperMethod === 'POST') ||
     (pathname.startsWith('/api/links/shortlinks/') && upperMethod === 'DELETE')
@@ -439,7 +626,8 @@ export function classifyApiRouteAuthPolicy(
   if (
     pathname.startsWith('/api/mail/') ||
     pathname.startsWith('/api/vzfiles/') ||
-    pathname.startsWith('/api/links/')
+    pathname.startsWith('/api/links/') ||
+    pathname.startsWith('/api/admin/')
   ) {
     return 'protected';
   }

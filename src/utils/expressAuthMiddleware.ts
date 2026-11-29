@@ -14,6 +14,7 @@ import {
   buildBearerAuthChallengeHeader,
   classifyApiRouteAuthPolicy,
   isLocalDevHostname,
+  resolveEcosystemAuth0ClientIds,
   verifyApiRequestAuth,
   type VerifiedApiAuth,
 } from './auth0JwtVerify.ts';
@@ -22,8 +23,14 @@ export interface ExpressAuthMiddlewareConfig {
   auth0Domain?: string;
   mailClientId?: string;
   linksClientId?: string;
+  ecosystemClientIdsCsv?: string;
   relayAuthToken?: string;
   allowLocalDevAuthEnv?: boolean;
+}
+
+export interface ExpressRequireAuthOptions {
+  allowEcosystemClientIds?: boolean;
+  allowOpaqueUserinfoFallback?: boolean;
 }
 
 const RES_AUTH_LOCAL_KEY = 'vzVerifiedAuth';
@@ -39,16 +46,26 @@ function resolveAllowedClientIds(config: ExpressAuthMiddlewareConfig): string[] 
 
 export function createExpressAuthMiddleware(config: ExpressAuthMiddlewareConfig) {
   const allowedClientIds = resolveAllowedClientIds(config);
+  const ecosystemClientIds = resolveEcosystemAuth0ClientIds(
+    config.ecosystemClientIdsCsv,
+    allowedClientIds
+  );
   const auth0Domain = (config.auth0Domain || 'accounts.vz.gay').trim();
 
-  const authenticateRequest = (req: express.Request) => {
+  const authenticateRequest = (
+    req: express.Request,
+    checkOptions?: ExpressRequireAuthOptions
+  ) => {
     const reqHost = (req.hostname || 'localhost').toLowerCase();
     return verifyApiRequestAuth({
       authorizationHeader: req.header('authorization'),
       relayTokenHeader: req.header('x-vz-relay-token'),
       expectedRelayToken: config.relayAuthToken,
       auth0Domain,
-      allowedClientIds,
+      allowedClientIds: checkOptions?.allowEcosystemClientIds
+        ? ecosystemClientIds
+        : allowedClientIds,
+      allowOpaqueUserinfoFallback: Boolean(checkOptions?.allowOpaqueUserinfoFallback),
       allowLocalDevFallback:
         isLocalDevHostname(reqHost) || Boolean(config.allowLocalDevAuthEnv),
     });
@@ -92,11 +109,12 @@ export function createExpressAuthMiddleware(config: ExpressAuthMiddlewareConfig)
   const requireAuthenticatedUser = async (
     req: express.Request,
     res: express.Response,
-    targetUser?: string
+    targetUser?: string,
+    checkOptions?: ExpressRequireAuthOptions
   ): Promise<VerifiedApiAuth | null> => {
     let activeAuth = res.locals[RES_AUTH_LOCAL_KEY] as VerifiedApiAuth | undefined;
     if (!activeAuth) {
-      const auth = await authenticateRequest(req);
+      const auth = await authenticateRequest(req, checkOptions);
       if (!auth.ok) {
         res.setHeader(
           'WWW-Authenticate',
@@ -123,5 +141,6 @@ export function createExpressAuthMiddleware(config: ExpressAuthMiddlewareConfig)
   return {
     apiGuardMiddleware,
     requireAuthenticatedUser,
+    ecosystemClientIds,
   };
 }

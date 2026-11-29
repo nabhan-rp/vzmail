@@ -1,4 +1,4 @@
-import { ArrowLeft, Edit3, ExternalLink, Globe, Link2, LogIn, QrCode, Sparkles } from 'lucide-react';
+import { ArrowLeft, Edit3, ExternalLink, Flag, Globe, Link2, LogIn, QrCode, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Language } from '../data/i18n';
 import type { SsoSession } from '../hooks/useSsoSession';
@@ -15,6 +15,7 @@ import { applyClientSeo } from '../utils/applyClientSeo';
 import { buildServiceSeoMeta } from '../utils/seoConfig';
 import type { ActiveHostView } from './MailLinksTopBar';
 import { QrCodeModal } from './QrCodeModal';
+import { ReportAbuseModal } from './ReportAbuseModal';
 import { SocialIconGlyph } from './SocialIconGlyph';
 
 interface ImyBioPublicViewProps {
@@ -62,6 +63,7 @@ export function ImyBioPublicView({
   const [fetchError, setFetchError] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
 
   const loadPublicBio = useCallback(async () => {
     if (!user) {
@@ -634,6 +636,21 @@ export function ImyBioPublicView({
             ? 'Buat Bio Anda di links.vz.gay'
             : 'Create your Bio on links.vz.gay'}
         </a>
+        {!isOwner && (
+          <>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setReportModalOpen(true)}
+              className="inline-flex items-center gap-1 hover:underline font-medium cursor-pointer"
+            >
+              <Flag className="w-3 h-3" />
+              <span>
+                {lang === 'id' ? 'Laporkan halaman ini' : 'Report this page'}
+              </span>
+            </button>
+          </>
+        )}
       </footer>
 
       {/* Public Bio Custom QR Code Modal */}
@@ -652,6 +669,20 @@ export function ImyBioPublicView({
         centerImageUrl={!avatarError ? effectiveAvatarUrl : ''}
         monogramText={workspace.displayName || user}
         onClose={() => setQrModalOpen(false)}
+      />
+
+      {/* Public Bio Abuse Report Modal */}
+      <ReportAbuseModal
+        isOpen={reportModalOpen}
+        onClose={() => setReportModalOpen(false)}
+        service="vz_links_bio"
+        initialTarget={publicPath}
+        targetDisplayLabel={`https://${publicPath}`}
+        targetMeta={{
+          username: user,
+          pageSlug: activePage.pageSlug,
+          displayName: workspace.displayName || user,
+        }}
       />
     </div>
   );

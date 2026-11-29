@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import type { SsoSession } from '../hooks/useSsoSession';
 import { apiFetch } from '../utils/apiAuthClient';
 import {
@@ -174,6 +175,13 @@ export function VzLinksWorkspace({
   const [activePageSlug, setActivePageSlug] = useState<string>('');
   const [editorTab, setEditorTab] = useState<EditorTab>('links');
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
+
+  useModalBackHandler({
+    isOpen: mobilePreviewOpen,
+    onClose: () => setMobilePreviewOpen(false),
+    lockBodyScroll: true,
+    id: 'links-mobile-bio-preview',
+  });
 
   // Bio avatar crop & upload state (independent from Auth0/myaccount SSO avatar)
   const [cropFile, setCropFile] = useState<File | null>(null);

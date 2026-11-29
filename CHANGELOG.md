@@ -1,8 +1,59 @@
 # Changelog (Pengembangan Prarilis)
 
-Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.0-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/s/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
+Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.4-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/s/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
 
 Format ini mengikuti prinsip [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/spec/v2.0.0.html) prarilis. Versi web publik tersedia di [`/changelog`](https://mail.vz.gay/changelog) dan [`https://links.vz.gay/changelog`](https://links.vz.gay/changelog).
+
+---
+
+## VZ Mail & VZ Links — `v0.9.4-dev` (2026-11-29)
+
+**Tahap:** Pengembangan (`dev`)  
+**Domain:** `mail.vz.gay` · `links.vz.gay` · `imy.li` · `*.imy.li`  
+**Tonggak:** Fitur Blokir Pengirim/Domain Edge (SMTP 550) & Pelaporan Penyalahgunaan dengan Panel Moderasi Admin
+
+### Added & Security
+- **Blokir Pengirim & Domain VZ Mail di Edge Worker (`SMTP 550`) + Pembersihan Pesan Lama:** Menambahkan tabel D1 `mail_blocklist` + cache sinkron `MAIL_TRANSIT_KV` (`blocklist:<user>`), tombol **Blokir** di detail pesan/percakapan, dan modal **Kelola Blokir** di toolbar VZ Mail. Email baru dari alamat atau domain terblokir langsung ditolak dengan `SMTP 550` di Edge Worker sebelum masuk antrean, dan pesan lama di brankas lokal otomatis dipindahkan ke folder **Sampah**.
+- **Pelaporan Penyalahgunaan (VZ Mail, Shortlink `imy.li/s/`, & Halaman Bio `*.imy.li`):** Menambahkan tabel D1 `abuse_reports` (dengan fallback `LINKS_KV`), modal **Laporkan Penyalahgunaan** bersama (termasuk opsi blokir sekaligus di VZ Mail), tautan **Laporkan halaman ini** di footer Bio publik, dan tautan **Laporkan tautan imy.li** di Shortlink Studio, dilindungi pembatasan 10 laporan/jam per hash SHA-256 IP.
+- **Panel Moderasi Laporan di Konsol Admin:** Menambahkan endpoint `GET /api/admin/reports` dan `PATCH /api/admin/reports/:id` yang terkunci khusus akun Admin terverifikasi (`403` untuk non-admin), lengkap dengan ringkasan status, filter layanan/status, catatan admin, dan aksi instan **Nonaktifkan Shortlink** untuk menghapus tautan `imy.li/s/` berbahaya dari D1 & KV.
+
+---
+
+## VZ Mail (`mail.vz.gay`) — `v0.9.3-dev` (2026-11-29)
+
+**Tahap:** Pengembangan (`dev`)  
+**Domain:** `mail.vz.gay` · `imy.li`  
+**Tonggak:** Pemolesan Toast Pengiriman Produksi & Pembersihan Label Simulasi VZ Mail
+
+### Fixed & Improved
+- **Perbaikan Deteksi Pengiriman Live & Toast Kirim Ringkas:** Memperbaiki pembacaan `providerUsed` dan `liveEmailDispatched` sehingga email sungguhan yang berhasil dikirim tidak lagi salah menampilkan keterangan *"Mode Simulasi Lokal"*; notifikasi kini tampil bersih (`Email terkirim` · `Ke tujuan@domain`) tanpa jargon teknis provider, baik di Komposer Utama maupun Balasan Cepat.
+- **Tampilan Toast Dual-Theme Lebih Halus:** Memperbarui desain kotak notifikasi dengan kontras terang/gelap yang seimbang, ikon centang zamrud, animasi masuk halus (`prefers-reduced-motion` friendly), serta tombol aksi `Lihat di Terkirim` satu baris yang rapi.
+- **Toolbar Lebih Bersih & Alat Uji Alias Dipindah ke Diagnostik:** Menghapus tombol *"Uji Masuk (+/.)"* dari toolbar utama dan mengganti tombol simulasi pada daftar percakapan kosong dengan `Tulis Email Baru` dan `Segarkan Antrean`, sementara alat `Uji Routing Alias (+/.)` tetap tersedia rapi di dalam modal `Diagnostik`.
+
+---
+
+## VZ Links & VZ Ecosystem API — `v0.9.2-dev` (2026-11-29)
+
+**Tahap:** Pengembangan (`dev`)  
+**Domain:** `imy.li` · `links.vz.gay` · `builder.vz.gay` · `desk.vz.gay` · `files.vz.gay` · `*.vz.gay`  
+**Tonggak:** Autentikasi SSO Ekosistem 9 Aplikasi Resmi, Fallback Referer & Sinkronisasi Akun Otomatis
+
+### Added & Security
+- **Allowlist Eksplisit 9 Auth0 Client ID Ekosistem VZ + Fallback `/userinfo`:** Endpoint `POST /api/links/shortlinks` kini memverifikasi tanda tangan RS256 JWKS dari seluruh 9 aplikasi resmi pada tenant `accounts.vz.gay` (VZ Links, VZ Mail, VZ Web Builder & Blog, VZ Apps Ecosystem, VZ Desk, VZ Files, VZ Games, VZ Social, dan WHMCS) ditambah dukungan token akses opaque/JWE lewat `https://accounts.vz.gay/userinfo`, sementara endpoint sensitif Mail, Bio, dan `PATCH`/`DELETE` tetap terisolasi pada Client ID VZ Mail & VZ Links.
+- **Sinkronisasi Akun `links.vz.gay` Otomatis:** Shortlink yang dibuat dari layanan saudara (`builder.vz.gay`, dll.) dengan header `Authorization: Bearer` otomatis diikat ke username kanonik pengguna SSO yang terverifikasi sehingga langsung muncul di dasbor `links.vz.gay`.
+- **Fallback `Referer` HTTPS & Multi-Key Ekosistem:** Menambahkan validasi `Referer` HTTPS tepercaya bila `Origin` tidak terkirim (tetap memblokir `links.vz.gay`, `mail.vz.gay`, dan `*.imy.li` serta dibatasi *burst rate limit* per-IP), dukungan rotasi kunci `VZ_ECOSYSTEM_API_KEYS`, serta ekstensi `AUTH0_ECOSYSTEM_CLIENT_IDS`.
+
+---
+
+## VZ Links & VZ Mail (PWA Mobile) — `v0.9.1-dev` (2026-11-28)
+
+**Tahap:** Pengembangan (`dev`)  
+**Domain:** `links.vz.gay` · `mail.vz.gay` · `imy.li` · `*.imy.li`  
+**Tonggak:** Perbaikan Bottom Sheet Edit Slug PWA & Tombol Kembali (Back) Seluruh Modal
+
+### Fixed & Improved
+- **Bottom Sheet Edit Slug Adaptif Keyboard HP + Header & Tombol Simpan Sticky:** Memperbaiki bug di PWA HP di mana tombol Simpan pada modal Edit Shortlink terpotong dan tidak dapat digulir; kini memakai tata letak *bottom sheet* mobile dengan area scroll internal (`overscroll-contain`), penyesuaian tinggi dinamis `visualViewport` saat keyboard virtual muncul, target sentuh 44px, serta bilah tombol Batal & Simpan yang selalu terlihat di bagian bawah.
+- **Pengelola Tombol Kembali (Back) & Scroll Lock Terpusat Seluruh Modal VZ Links & VZ Mail:** Menekan tombol/gestur Kembali di HP kini menutup modal atau drawer teratas secara aman (Edit Slug, QR Code, Crop Avatar, Pratinjau Bio, Konfirmasi, VZ Vault, Komposer Email, Diagnostik, Background Sync, Grounding, Drawer Menu & Modal Pasang PWA) tanpa keluar dari aplikasi PWA maupun mereset tab aktif.
 
 ---
 

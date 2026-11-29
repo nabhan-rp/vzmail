@@ -83,6 +83,7 @@ import {
   type VaultPasskeyCredential,
   type WebAuthnCapabilityReport,
 } from '../utils/vaultPasskeyWebAuthn';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import { VaultPasskeySettingsSection } from './VaultPasskeySettingsSection';
 
 interface VaultBackupModalProps {
@@ -106,6 +107,13 @@ export function VaultBackupModal({
   onClose,
   onImported,
 }: VaultBackupModalProps) {
+  useModalBackHandler({
+    isOpen,
+    onClose,
+    lockBodyScroll: true,
+    id: 'vz-vault-modal',
+  });
+
   const [exportFormat, setExportFormat] = useState<VaultEncryptedFormat>('anf');
   const [packagingMode, setPackagingMode] =
     useState<VaultPackagingMode>('standard');

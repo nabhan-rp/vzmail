@@ -21,6 +21,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { CHANGELOG_VERSION } from '../data/changelogReleases';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import type { SsoSession } from '../hooks/useSsoSession';
 import type { ThemePreference } from '../hooks/useTheme';
 import { BrandMark } from './BrandMark';
@@ -162,10 +163,15 @@ export function MailLinksTopBar({
     (item) => !item.adminOnly || isAdminOwner
   );
 
+  useModalBackHandler({
+    isOpen: mobileMenuOpen,
+    onClose: () => setMobileMenuOpen(false),
+    lockBodyScroll: true,
+    id: 'global-mobile-drawer',
+  });
+
   useEffect(() => {
     if (!mobileMenuOpen) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMobileMenuOpen(false);
@@ -179,7 +185,6 @@ export function MailLinksTopBar({
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onResize);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onResize);
     };

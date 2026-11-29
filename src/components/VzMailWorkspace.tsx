@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Archive,
   ArrowLeft,
+  ArrowRight,
   Bell,
   CheckCircle2,
   Clock,
@@ -10,10 +11,12 @@ import {
   Edit3,
   ExternalLink,
   FileText,
+  Flag,
   FolderArchive,
   FolderOpen,
   HardDrive,
   Inbox,
+  Info,
   Link2,
   Loader2,
   Lock,
@@ -26,6 +29,7 @@ import {
   Search,
   Send,
   ShieldAlert,
+  ShieldBan,
   ShieldCheck,
   Star,
   Table2,
@@ -35,6 +39,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import type { SsoSession } from '../hooks/useSsoSession';
 import type { ThemePreference } from '../hooks/useTheme';
 import { apiFetch } from '../utils/apiAuthClient';
@@ -95,6 +100,15 @@ import {
   MailDiagnosticsModal,
   type MailSyncErrorInfo,
 } from './MailDiagnosticsModal';
+import {
+  MailBlocklistModal,
+  type BlockPrefillContext,
+} from './MailBlocklistModal';
+import { ReportAbuseModal } from './ReportAbuseModal';
+import {
+  doesSenderMatchBlockRule,
+  type MailBlockRule,
+} from '../utils/blockReportModel';
 import { MailExternalLinksView } from './MailExternalLinksView';
 import {
   MailFloatingComposer,
@@ -137,9 +151,26 @@ interface EphemeralEdgePacket {
 
 interface ToastNotification {
   kind: 'success' | 'error' | 'info';
+  title?: string;
   message: string;
   actionLabel?: string;
   onAction?: () => void;
+}
+
+function resolveOutboundReceiptCode(payload?: {
+  providerUsed?: string;
+  dispatchedVia?: string;
+  liveEmailDispatched?: boolean;
+  routedToImyQueue?: boolean;
+} | null): string {
+  const provider = (payload?.providerUsed || '').trim().toLowerCase();
+  if (provider === 'brevo') return 'DISPATCHED-BREVO-ZERO-SERVER-COPY';
+  if (provider === 'cpanel_relay') return 'DISPATCHED-CPANEL-ZERO-SERVER-COPY';
+  if (provider === 'resend') return 'DISPATCHED-RESEND-ZERO-SERVER-COPY';
+  if (provider === 'cloudflare') return 'DISPATCHED-CF-SEND-ZERO-SERVER-COPY';
+  if (payload?.routedToImyQueue) return 'DISPATCHED-INTERNAL-EDGE-ZERO-SERVER-COPY';
+  if (payload?.liveEmailDispatched) return 'DISPATCHED-LIVE-ZERO-SERVER-COPY';
+  return 'LOCAL-DEV-ZERO-SERVER-COPY';
 }
 
 function formatAttachmentBytes(bytes: number): string {
@@ -318,6 +349,18 @@ export function VzMailWorkspace({
     tab: 'inbound' | 'dns';
   }>({ open: false, tab: 'inbound' });
 
+  // Blocklist & Abuse Report state
+  const [blockRules, setBlockRules] = useState<MailBlockRule[]>([]);
+  const [loadingBlockRules, setLoadingBlockRules] = useState(false);
+  const [blockModalOpen, setBlockModalOpen] = useState(false);
+  const [blockPrefill, setBlockPrefill] = useState<BlockPrefillContext | null>(null);
+  const [reportTarget, setReportTarget] = useState<{
+    senderEmail: string;
+    senderName: string;
+    subject: string;
+    messageId: string;
+  } | null>(null);
+
   // Floating Gmail / Hotmail-Style Composer state
   const [composeMode, setComposeMode] = useState<ComposeWindowMode>('closed');
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
@@ -368,6 +411,7 @@ export function VzMailWorkspace({
       msg: string,
       options?: {
         kind?: 'success' | 'error' | 'info';
+        title?: string;
         actionLabel?: string;
         onAction?: () => void;
         durationMs?: number;
@@ -375,6 +419,7 @@ export function VzMailWorkspace({
     ) => {
       const nextToast: ToastNotification = {
         kind: options?.kind || 'info',
+        title: options?.title,
         message: msg,
         actionLabel: options?.actionLabel,
         onAction: options?.onAction,
@@ -399,6 +444,128 @@ export function VzMailWorkspace({
       }
     };
   }, []);
+
+  const refreshBlocklist = useCallback(async () => {
+    if (!user) return;
+    setLoadingBlockRules(true);
+    try {
+      const res = await apiFetch(
+        `/api/mail/blocklist?username=${encodeURIComponent(user)}`
+      );
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        items?: MailBlockRule[];
+      } | null;
+      if (data?.ok && Array.isArray(data.items)) {
+        setBlockRules(data.items);
+      }
+    } catch {
+      // Non-fatal; user can manually refresh inside Kelola Blokir modal
+    } finally {
+      setLoadingBlockRules(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void refreshBlocklist();
+  }, [refreshBlocklist]);
+
+  const moveBlockedMessagesToTrash = useCallback(
+    async (rule: MailBlockRule): Promise<number> => {
+      const matching = messagesRef.current.filter(
+        (m) =>
+          m.folder !== 'trash' &&
+          m.direction === 'inbound' &&
+          doesSenderMatchBlockRule(m.from.address, rule)
+      );
+      if (matching.length === 0) return 0;
+
+      const updatedBatch: LocalMailMessage[] = matching.map((m) => ({
+        ...m,
+        folder: 'trash',
+      }));
+      await saveMessagesBatch(updatedBatch);
+      const updatedMap = new Map(updatedBatch.map((m) => [m.id, m]));
+      setMessages((prev) => prev.map((m) => updatedMap.get(m.id) || m));
+      return updatedBatch.length;
+    },
+    []
+  );
+
+  const handleRuleAddedFromModal = useCallback(
+    async (
+      rule: MailBlockRule,
+      options: { moveOldToTrash: boolean; reported?: boolean }
+    ) => {
+      setBlockRules((prev) => [rule, ...prev.filter((r) => r.id !== rule.id)]);
+      let movedCount = 0;
+      if (options.moveOldToTrash) {
+        movedCount = await moveBlockedMessagesToTrash(rule);
+      }
+      const label = rule.matchType === 'domain' ? `@${rule.pattern}` : rule.pattern;
+      const trashNote =
+        movedCount > 0
+          ? lang === 'id'
+            ? ` ${movedCount} pesan lama dipindahkan ke Sampah.`
+            : ` ${movedCount} existing message(s) moved to Trash.`
+          : '';
+      const reportNote = options.reported
+        ? lang === 'id'
+          ? ' Laporan dikirim ke Admin.'
+          : ' Abuse report submitted.'
+        : '';
+      showToast(
+        lang === 'id'
+          ? `${label} ditolak otomatis di Edge Worker.${trashNote}${reportNote}`
+          : `${label} is now rejected at the Edge Worker.${trashNote}${reportNote}`,
+        {
+          kind: 'success',
+          title: lang === 'id' ? 'Pengirim diblokir' : 'Sender blocked',
+          actionLabel:
+            movedCount > 0
+              ? lang === 'id'
+                ? 'Lihat Sampah'
+                : 'View Trash'
+              : undefined,
+          onAction:
+            movedCount > 0
+              ? () => {
+                  setActiveFolder('trash');
+                }
+              : undefined,
+        }
+      );
+    },
+    [lang, moveBlockedMessagesToTrash, showToast]
+  );
+
+  const handleQuickBlockFromReport = useCallback(
+    async (senderEmail: string) => {
+      const res = await apiFetch('/api/mail/blocklist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: user,
+          matchType: 'email',
+          pattern: senderEmail,
+          reason: 'Diblokir otomatis saat pelaporan',
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        rule?: MailBlockRule;
+      } | null;
+      if (res.ok && data?.ok && data.rule) {
+        setBlockRules((prev) => [
+          data.rule!,
+          ...prev.filter((r) => r.id !== data.rule!.id),
+        ]);
+        await moveBlockedMessagesToTrash(data.rule);
+      }
+    },
+    [user, moveBlockedMessagesToTrash]
+  );
 
   // Keep user-dependent defaults synchronized when SSO handle or primary domain changes
   useEffect(() => {
@@ -426,17 +593,28 @@ export function VzMailWorkspace({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [composeMode, composeSending, simulatorOpen, mobileFoldersOpen]);
 
-  // Lock body scroll and close mobile Folders drawer when resizing to desktop
+  useModalBackHandler({
+    isOpen: mobileFoldersOpen,
+    onClose: () => setMobileFoldersOpen(false),
+    lockBodyScroll: true,
+    id: 'mail-mobile-folders-drawer',
+  });
+
+  useModalBackHandler({
+    isOpen: simulatorOpen,
+    onClose: () => setSimulatorOpen(false),
+    lockBodyScroll: true,
+    id: 'mail-inbound-simulator',
+  });
+
+  // Close mobile Folders drawer when resizing to desktop
   useEffect(() => {
     if (!mobileFoldersOpen) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     const onResize = () => {
       if (window.innerWidth >= 1024) setMobileFoldersOpen(false);
     };
     window.addEventListener('resize', onResize);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('resize', onResize);
     };
   }, [mobileFoldersOpen]);
@@ -959,8 +1137,9 @@ export function VzMailWorkspace({
         showToast(
           data.error ||
             (lang === 'id'
-              ? 'Gagal mensimulasikan email masuk.'
-              : 'Failed to simulate inbound email.')
+              ? 'Gagal mengirim paket uji ke antrean masuk.'
+              : 'Failed to enqueue inbound routing test packet.'),
+          { kind: 'error' }
         );
         return;
       }
@@ -974,14 +1153,19 @@ export function VzMailWorkspace({
       await checkEdgeTransitQueue();
       showToast(
         lang === 'id'
-          ? `Paket masuk ke ${simToAlias} ditangkap oleh Edge Queue. Klik "Tarik & Purge" untuk menyimpan ke perangkat lokal!`
-          : `Inbound packet to ${simToAlias} queued at Edge Relay. Click "Pull & Purge" to commit to local device!`
+          ? `Paket uji ke ${simToAlias} masuk ke antrean Edge. Klik "Tarik & Purge" untuk menyimpannya ke kotak masuk.`
+          : `Test packet to ${simToAlias} queued at Edge. Click "Pull & Purge" to pull it into your inbox.`,
+        {
+          kind: 'success',
+          title: lang === 'id' ? 'Paket uji siap ditarik' : 'Test packet queued',
+        }
       );
     } catch {
       showToast(
         lang === 'id'
-          ? 'Gagal mensimulasikan email masuk.'
-          : 'Failed to simulate inbound email.'
+          ? 'Gagal mengirim paket uji ke antrean masuk.'
+          : 'Failed to enqueue inbound routing test packet.',
+        { kind: 'error' }
       );
     }
   };
@@ -1334,8 +1518,10 @@ export function VzMailWorkspace({
         kvBound?: boolean;
         loopbackPacket?: EphemeralEdgePacket;
         rfcMessageId?: string;
+        providerUsed?: string;
         dispatchedVia?: string;
         liveEmailDispatched?: boolean;
+        routedToImyQueue?: boolean;
         quota?: { usedToday: number; dailyLimit: number };
       } | null;
 
@@ -1343,8 +1529,8 @@ export function VzMailWorkspace({
         const errMsg =
           data?.error ||
           (lang === 'id'
-            ? `Pengiriman gagal (HTTP ${res.status}). Periksa konfigurasi provider email (Brevo/cPanel/Resend) atau simpan sebagai Draf Lokal.`
-            : `Email delivery failed (HTTP ${res.status}). Check your outbound provider secret or save as Local Draft.`);
+            ? `Pengiriman gagal (HTTP ${res.status}). Periksa konfigurasi pengiriman atau simpan sebagai Draf.`
+            : `Email delivery failed (HTTP ${res.status}). Check your delivery settings or save as Draft.`);
         if (params.surface === 'composer') {
           setComposeFeedback({ kind: 'error', message: errMsg });
         } else {
@@ -1382,17 +1568,11 @@ export function VzMailWorkspace({
         read: true,
         starred: false,
         verifiedSpfDkim: true,
-        dmarcPolicy: 'local-relay',
-        ephemeralQueueReceipt:
-          data.dispatchedVia === 'brevo'
-            ? 'DISPATCHED-BREVO-ZERO-SERVER-COPY'
-            : data.dispatchedVia === 'cpanel_relay'
-              ? 'DISPATCHED-CPANEL-ZERO-SERVER-COPY'
-              : data.dispatchedVia === 'resend'
-                ? 'DISPATCHED-RESEND-ZERO-SERVER-COPY'
-                : data.dispatchedVia === 'cloudflare'
-                  ? 'DISPATCHED-CF-SEND-ZERO-SERVER-COPY'
-                  : 'LOCAL-ONLY-ZERO-SERVER-COPY',
+        dmarcPolicy:
+          data.liveEmailDispatched || data.routedToImyQueue
+            ? 'pass (p=quarantine)'
+            : 'local-relay',
+        ephemeralQueueReceipt: resolveOutboundReceiptCode(data),
         chatBridgeChannel: null,
         attachments: localSavedAttachments,
         externalLinks: params.externalLinks,
@@ -1417,27 +1597,11 @@ export function VzMailWorkspace({
       setSelectedThreadId(newLocalSent.threadId);
       setSelectedMessageId(newLocalSent.id);
 
-      const providerLabel =
-        data.dispatchedVia === 'brevo'
-          ? 'Brevo API'
-          : data.dispatchedVia === 'cpanel_relay'
-            ? 'cPanel Relay'
-            : data.dispatchedVia === 'resend'
-              ? 'Resend API'
-              : data.dispatchedVia === 'cloudflare'
-                ? 'Cloudflare Email Sending'
-                : data.dispatchedVia === 'internal_loopback'
-                  ? 'Internal @imy.li Edge'
-                  : lang === 'id'
-                    ? 'Mode Simulasi Lokal'
-                    : 'Local Relay Simulation';
-
       showToast(
-        lang === 'id'
-          ? `Email terkirim ke ${cleanTo} via ${providerLabel} & tersimpan di folder Terkirim Lokal.`
-          : `Email sent to ${cleanTo} via ${providerLabel} & saved to Local Sent.`,
+        lang === 'id' ? `Ke ${cleanTo}` : `To ${cleanTo}`,
         {
           kind: 'success',
+          title: lang === 'id' ? 'Email terkirim' : 'Email sent',
           actionLabel: lang === 'id' ? 'Lihat di Terkirim' : 'Open Sent',
           onAction: () => {
             setActiveFolder('sent');
@@ -1762,8 +1926,11 @@ export function VzMailWorkspace({
         read: true,
         starred: false,
         verifiedSpfDkim: true,
-        dmarcPolicy: 'local-relay',
-        ephemeralQueueReceipt: 'LOCAL-ONLY-ZERO-SERVER-COPY',
+        dmarcPolicy:
+          data.liveEmailDispatched || data.routedToImyQueue
+            ? 'pass (p=quarantine)'
+            : 'local-relay',
+        ephemeralQueueReceipt: resolveOutboundReceiptCode(data),
         chatBridgeChannel: threadMsgs[0]?.chatBridgeChannel || null,
         attachments: [],
       };
@@ -1775,11 +1942,19 @@ export function VzMailWorkspace({
       setQuickReplyText('');
       await loadLocalMessages();
       await checkEdgeTransitQueue();
+      showToast(
+        lang === 'id' ? `Ke ${selectedThreadId}` : `To ${selectedThreadId}`,
+        {
+          kind: 'success',
+          title: lang === 'id' ? 'Balasan terkirim' : 'Reply sent',
+        }
+      );
     } catch {
       showToast(
         lang === 'id'
           ? 'Gagal mengirim balasan karena kendala jaringan.'
-          : 'Failed to send reply due to network error.'
+          : 'Failed to send reply due to network error.',
+        { kind: 'error' }
       );
     } finally {
       setSendingQuickReply(false);
@@ -2392,24 +2567,50 @@ export function VzMailWorkspace({
       {toastNotice && (
         <div
           role={toastNotice.kind === 'error' ? 'alert' : 'status'}
-          className={`fixed top-[max(0.75rem,env(safe-area-inset-top))] left-4 right-4 sm:left-auto sm:right-[max(1rem,env(safe-area-inset-right))] sm:w-[min(440px,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-hidden z-[70] rounded-xl px-4 py-3 text-xs shadow-2xl border flex items-start justify-between gap-3 ${
+          aria-live={toastNotice.kind === 'error' ? 'assertive' : 'polite'}
+          className={`animate-toast-in fixed top-[max(0.75rem,env(safe-area-inset-top))] left-4 right-4 sm:left-auto sm:right-[max(1rem,env(safe-area-inset-right))] sm:w-[min(420px,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-hidden z-[70] rounded-xl px-4 py-3.5 shadow-lg shadow-slate-900/10 dark:shadow-black/45 border flex items-start justify-between gap-3 ${
             toastNotice.kind === 'error'
-              ? 'bg-rose-950 text-rose-50 border-rose-700'
+              ? 'bg-white dark:bg-[#1E1418] text-slate-900 dark:text-rose-50 border-rose-200 dark:border-rose-900/70'
               : toastNotice.kind === 'success'
-                ? 'bg-emerald-950 text-emerald-50 border-emerald-700'
-                : 'bg-slate-900 dark:bg-[#171E2E] text-white border-slate-700 dark:border-blue-800'
+                ? 'bg-white dark:bg-[#161B26] text-slate-900 dark:text-slate-50 border-slate-200 dark:border-[#273042]'
+                : 'bg-white dark:bg-[#161B26] text-slate-900 dark:text-slate-50 border-slate-200 dark:border-[#273042]'
           }`}
         >
-          <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            {toastNotice.kind === 'error' ? (
-              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-            )}
-            <div className="space-y-1.5 min-w-0 flex-1">
-              <p className="break-words [overflow-wrap:anywhere] leading-snug font-medium">
-                {toastNotice.message}
-              </p>
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div
+              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+                toastNotice.kind === 'error'
+                  ? 'bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400'
+                  : toastNotice.kind === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400'
+              }`}
+            >
+              {toastNotice.kind === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              ) : toastNotice.kind === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <Info className="w-4 h-4 shrink-0" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="space-y-0.5 min-w-0">
+                {toastNotice.title && (
+                  <div className="text-[13px] font-semibold font-display leading-snug text-slate-900 dark:text-white">
+                    {toastNotice.title}
+                  </div>
+                )}
+                <p
+                  className={`break-words [overflow-wrap:anywhere] leading-snug ${
+                    toastNotice.title
+                      ? 'text-xs text-slate-600 dark:text-slate-300'
+                      : 'text-[13px] font-medium text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  {toastNotice.message}
+                </p>
+              </div>
               {toastNotice.actionLabel && toastNotice.onAction && (
                 <button
                   type="button"
@@ -2418,9 +2619,10 @@ export function VzMailWorkspace({
                     setToastNotice(null);
                     fn?.();
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white/15 hover:bg-white/25 text-white rounded-md transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-[#212838] hover:bg-slate-200 dark:hover:bg-[#2A3347] border border-slate-200/80 dark:border-[#323D54] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {toastNotice.actionLabel}
+                  <span>{toastNotice.actionLabel}</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
               )}
             </div>
@@ -2428,8 +2630,8 @@ export function VzMailWorkspace({
           <button
             type="button"
             onClick={() => setToastNotice(null)}
-            aria-label="Dismiss notification"
-            className="w-8 h-8 inline-flex items-center justify-center text-white/70 hover:text-white shrink-0 cursor-pointer"
+            aria-label={lang === 'id' ? 'Tutup notifikasi' : 'Dismiss notification'}
+            className="w-9 h-9 -mr-1.5 -mt-1 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -2578,12 +2780,19 @@ export function VzMailWorkspace({
 
           <button
             type="button"
-            onClick={() => setSimulatorOpen(true)}
+            onClick={() => {
+              setBlockPrefill(null);
+              setBlockModalOpen(true);
+            }}
             className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#1B202B] hover:bg-slate-200 dark:hover:bg-[#232A38] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <MailPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            <span>
-              {lang === 'id' ? 'Uji Masuk (+/.)' : 'Test Inbound (+/.)'}
+            <ShieldBan className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+            <span className="tabular-nums">
+              {blockRules.length > 0
+                ? `${lang === 'id' ? 'Blokir' : 'Blocked'} · ${blockRules.length}`
+                : lang === 'id'
+                  ? 'Blokir'
+                  : 'Blocklist'}
             </span>
           </button>
 
@@ -2742,21 +2951,34 @@ export function VzMailWorkspace({
                 </div>
 
                 {conversationThreads.length === 0 ? (
-                  <div className="p-6 text-center space-y-3 text-xs text-slate-500">
+                  <div className="p-6 text-center space-y-3 text-xs text-slate-500 dark:text-slate-400">
                     <p>
                       {lang === 'id'
                         ? 'Belum ada utas percakapan yang cocok dengan filter.'
                         : 'No conversational threads match your filter.'}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setSimulatorOpen(true)}
-                      className="min-h-[40px] px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-md cursor-pointer"
-                    >
-                      {lang === 'id'
-                        ? 'Simulasikan Email Masuk'
-                        : 'Simulate Inbound Email'}
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenNewComposer()}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <MailPlus className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {lang === 'id' ? 'Tulis Email Baru' : 'Compose Email'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void checkEdgeTransitQueue()}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#1B202B] hover:bg-slate-200 dark:hover:bg-[#232A38] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {lang === 'id' ? 'Segarkan Antrean' : 'Refresh Queue'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-200 dark:divide-[#232732] overflow-y-auto max-h-[600px]">
@@ -2861,7 +3083,7 @@ export function VzMailWorkspace({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() =>
@@ -2880,6 +3102,42 @@ export function VzMailWorkspace({
                               : 'Verify Sender'}
                           </span>
                         </button>
+                        {activeThread.peerAddress.toLowerCase() !==
+                          primaryEmail.toLowerCase() && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBlockPrefill({
+                                  senderEmail: activeThread.peerAddress,
+                                  senderName: activeThread.peerName,
+                                  subject: activeThread.latestMessage.subject,
+                                  messageId: activeThread.latestMessage.id,
+                                });
+                                setBlockModalOpen(true);
+                              }}
+                              className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-white dark:bg-[#191E28] hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-slate-200 dark:border-[#282F3D] rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <ShieldBan className="w-3.5 h-3.5" />
+                              <span>{lang === 'id' ? 'Blokir' : 'Block'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReportTarget({
+                                  senderEmail: activeThread.peerAddress,
+                                  senderName: activeThread.peerName,
+                                  subject: activeThread.latestMessage.subject,
+                                  messageId: activeThread.latestMessage.id,
+                                })
+                              }
+                              className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-amber-700 dark:text-amber-300 bg-white dark:bg-[#191E28] hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-[#282F3D] rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Flag className="w-3.5 h-3.5" />
+                              <span>{lang === 'id' ? 'Laporkan' : 'Report'}</span>
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -3471,6 +3729,43 @@ export function VzMailWorkspace({
                           >
                             {lang === 'id' ? 'Arsipkan' : 'Archive'}
                           </button>
+                          {activeClassicMessage.direction === 'inbound' &&
+                            activeClassicMessage.from.address.toLowerCase() !==
+                              primaryEmail.toLowerCase() && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBlockPrefill({
+                                      senderEmail: activeClassicMessage.from.address,
+                                      senderName: activeClassicMessage.from.name,
+                                      subject: activeClassicMessage.subject,
+                                      messageId: activeClassicMessage.id,
+                                    });
+                                    setBlockModalOpen(true);
+                                  }}
+                                  className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-white dark:bg-[#191E28] hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-slate-200 dark:border-[#282F3D] rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                                >
+                                  <ShieldBan className="w-3.5 h-3.5" />
+                                  <span>{lang === 'id' ? 'Blokir' : 'Block'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReportTarget({
+                                      senderEmail: activeClassicMessage.from.address,
+                                      senderName: activeClassicMessage.from.name,
+                                      subject: activeClassicMessage.subject,
+                                      messageId: activeClassicMessage.id,
+                                    })
+                                  }
+                                  className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-amber-700 dark:text-amber-300 bg-white dark:bg-[#191E28] hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-[#282F3D] rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                                >
+                                  <Flag className="w-3.5 h-3.5" />
+                                  <span>{lang === 'id' ? 'Laporkan' : 'Report'}</span>
+                                </button>
+                              </>
+                            )}
                           {activeClassicMessage.folder === 'trash' ? (
                             <button
                               type="button"
@@ -3659,12 +3954,12 @@ export function VzMailWorkspace({
         }}
       />
 
-      {/* Inbound Email Routing & Alias Simulator Modal */}
+      {/* Inbound Email Routing & Alias Test Modal (opened from Diagnostics) */}
       {simulatorOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Simulate Inbound Email"
+          aria-label={lang === 'id' ? 'Uji Routing Email Masuk' : 'Test Inbound Email Routing'}
           onClick={(e) => {
             if (e.target === e.currentTarget) setSimulatorOpen(false);
           }}
@@ -3675,19 +3970,19 @@ export function VzMailWorkspace({
               <div className="min-w-0">
                 <h3 className="text-base font-bold text-slate-900 dark:text-white font-display">
                   {lang === 'id'
-                    ? 'Simulasi Paket Masuk Cloudflare Email Routing (+ & . Alias)'
-                    : 'Simulate Cloudflare Email Routing Inbound Packet (+ & . Alias)'}
+                    ? 'Uji Routing Email Masuk (+ & . Alias)'
+                    : 'Test Inbound Email Routing (+ & . Alias)'}
                 </h3>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   {lang === 'id'
-                    ? 'Uji pengiriman ke variasi titik (.) atau plus (+) dan tarik dari antrean transit ke IndexedDB lokal.'
-                    : 'Test sending to any dot (.) or plus (+) alias variation and pull it from the edge transit queue.'}
+                    ? 'Kirim paket uji ke variasi titik (.) atau plus (+) dan tarik dari antrean transit ke IndexedDB lokal.'
+                    : 'Enqueue a test packet to any dot (.) or plus (+) alias variation and pull it from the edge transit queue.'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSimulatorOpen(false)}
-                aria-label="Close simulator"
+                aria-label={lang === 'id' ? 'Tutup uji routing' : 'Close routing test'}
                 className="w-11 h-11 -mr-2 -mt-2 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white shrink-0 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -3907,6 +4202,75 @@ export function VzMailWorkspace({
         }}
         onPullAndPurge={async () => {
           await handlePopAndPurgeEdgeQueue();
+        }}
+        onOpenAliasTest={() => setSimulatorOpen(true)}
+      />
+
+      <MailBlocklistModal
+        isOpen={blockModalOpen}
+        onClose={() => {
+          setBlockModalOpen(false);
+          setBlockPrefill(null);
+        }}
+        username={user}
+        rules={blockRules}
+        isLoadingRules={loadingBlockRules}
+        prefill={blockPrefill}
+        onRuleAdded={(rule, opts) => {
+          void handleRuleAddedFromModal(rule, opts);
+        }}
+        onRuleRemoved={(ruleId, removedRule) => {
+          setBlockRules((prev) => prev.filter((r) => r.id !== ruleId));
+          const label =
+            removedRule.matchType === 'domain'
+              ? `@${removedRule.pattern}`
+              : removedRule.pattern;
+          showToast(
+            lang === 'id'
+              ? `Blokir untuk ${label} telah dicabut.`
+              : `Block rule for ${label} removed.`,
+            { kind: 'info' }
+          );
+        }}
+        onRefreshRules={() => {
+          void refreshBlocklist();
+        }}
+      />
+
+      <ReportAbuseModal
+        isOpen={Boolean(reportTarget)}
+        onClose={() => setReportTarget(null)}
+        service="vz_mail"
+        initialTarget={reportTarget?.senderEmail || ''}
+        targetDisplayLabel={
+          reportTarget
+            ? `${reportTarget.senderName} <${reportTarget.senderEmail}>`
+            : ''
+        }
+        targetMeta={
+          reportTarget
+            ? {
+                senderName: reportTarget.senderName,
+                subject: reportTarget.subject,
+                messageId: reportTarget.messageId,
+              }
+            : undefined
+        }
+        onAlsoBlockSender={handleQuickBlockFromReport}
+        onSubmitted={(_reportId, alsoBlocked) => {
+          showToast(
+            alsoBlocked
+              ? lang === 'id'
+                ? 'Laporan spam/phishing dikirim & pengirim otomatis diblokir.'
+                : 'Abuse report submitted and sender blocked.'
+              : lang === 'id'
+                ? 'Laporan penyalahgunaan berhasil dikirim ke Admin VZ.'
+                : 'Abuse report submitted to VZ Admin.',
+            {
+              kind: 'success',
+              title: lang === 'id' ? 'Laporan diterima' : 'Report received',
+            }
+          );
         }}
       />
     </div>

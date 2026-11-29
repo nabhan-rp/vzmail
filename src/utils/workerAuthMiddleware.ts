@@ -10,6 +10,7 @@ import {
   buildBearerAuthChallengeHeader,
   classifyApiRouteAuthPolicy,
   isLocalDevHostname,
+  resolveEcosystemAuth0ClientIds,
   verifyApiRequestAuth,
   type ApiRouteAuthPolicy,
   type VerifiedApiAuth,
@@ -19,8 +20,16 @@ export interface WorkerAuthMiddlewareEnv {
   AUTH0_DOMAIN?: string;
   AUTH0_MAIL_CLIENT_ID?: string;
   AUTH0_LINKS_CLIENT_ID?: string;
+  AUTH0_ECOSYSTEM_CLIENT_IDS?: string;
   RELAY_AUTH_TOKEN?: string;
   ALLOW_LOCAL_DEV_AUTH?: string;
+}
+
+export interface RequireAuthCheckOptions {
+  /** Allow the explicit 9-app VZ Ecosystem Auth0 Client IDs + AUTH0_ECOSYSTEM_CLIENT_IDS CSV. */
+  allowEcosystemClientIds?: boolean;
+  /** Allow verifying opaque/JWE Auth0 access tokens via https://accounts.vz.gay/userinfo. */
+  allowOpaqueUserinfoFallback?: boolean;
 }
 
 export type WorkerJsonResponder = (
@@ -37,7 +46,8 @@ export interface WorkerAuthContext {
    * and optionally enforces canonical username ownership.
    */
   requireAuthenticatedUser: (
-    targetUser?: string
+    targetUser?: string,
+    options?: RequireAuthCheckOptions
   ) => Promise<{ ok: true; auth: VerifiedApiAuth } | { ok: false; response: Response }>;
   /**
    * Synchronous ownership check for routes already guarded by the middleware (`policy === 'protected'`).
@@ -54,6 +64,13 @@ export function resolveWorkerAllowedAuth0ClientIds(env: WorkerAuthMiddlewareEnv)
     : [...DEFAULT_AUTH0_CLIENT_IDS];
 }
 
+export function resolveWorkerEcosystemAuth0ClientIds(env: WorkerAuthMiddlewareEnv): string[] {
+  return resolveEcosystemAuth0ClientIds(
+    env.AUTH0_ECOSYSTEM_CLIENT_IDS,
+    resolveWorkerAllowedAuth0ClientIds(env)
+  );
+}
+
 export async function runWorkerAuthMiddleware(
   request: Request,
   url: URL,
@@ -67,13 +84,16 @@ export async function runWorkerAuthMiddleware(
   const relayHeader = request.headers.get('X-VZ-Relay-Token');
   const hasCredentials = Boolean((authHeader && authHeader.trim()) || (relayHeader && relayHeader.trim()));
 
-  const authenticate = () =>
+  const authenticate = (checkOptions?: RequireAuthCheckOptions) =>
     verifyApiRequestAuth({
       authorizationHeader: authHeader,
       relayTokenHeader: relayHeader,
       expectedRelayToken: env.RELAY_AUTH_TOKEN,
       auth0Domain: env.AUTH0_DOMAIN || 'accounts.vz.gay',
-      allowedClientIds: resolveWorkerAllowedAuth0ClientIds(env),
+      allowedClientIds: checkOptions?.allowEcosystemClientIds
+        ? resolveWorkerEcosystemAuth0ClientIds(env)
+        : resolveWorkerAllowedAuth0ClientIds(env),
+      allowOpaqueUserinfoFallback: Boolean(checkOptions?.allowOpaqueUserinfoFallback),
       allowLocalDevFallback:
         isLocalDevHostname(url.hostname) || env.ALLOW_LOCAL_DEV_AUTH === 'true',
     });
@@ -96,11 +116,12 @@ export async function runWorkerAuthMiddleware(
   }
 
   const requireAuthenticatedUser = async (
-    targetUser?: string
+    targetUser?: string,
+    checkOptions?: RequireAuthCheckOptions
   ): Promise<{ ok: true; auth: VerifiedApiAuth } | { ok: false; response: Response }> => {
     let activeAuth = cachedAuth;
     if (!activeAuth) {
-      const authResult = await authenticate();
+      const authResult = await authenticate(checkOptions);
       if (!authResult.ok) {
         return {
           ok: false,

@@ -30,6 +30,7 @@ import {
   getReservedCategoryLabel,
   type ReservedCategory,
 } from '../utils/reservedUsernames';
+import { AdminModerationPanel } from './AdminModerationPanel';
 
 interface WorkerDomainConsoleProps {
   lang: Language;
@@ -351,7 +352,7 @@ export function WorkerDomainConsole({
     if (p === 'resend') return 'Resend API';
     if (p === 'brevo') return 'Brevo API';
     if (p === 'cloudflare') return 'Cloudflare SEND_EMAIL';
-    return lang === 'id' ? 'Belum Dikonfigurasi (Simulasi)' : 'Not Configured (Simulation)';
+    return lang === 'id' ? 'Belum Dikonfigurasi' : 'Not Configured';
   })();
 
   return (
@@ -383,6 +384,9 @@ export function WorkerDomainConsole({
             : 'Administrator diagnostics and setup console for live @imy.li email: inbound mail and web/links run 100% on Cloudflare Workers, while outbound delivery supports cPanel/WHM karya.kreasi.org ($0 & 0 MB storage), free Resend/Brevo APIs, or Cloudflare Email Sending.'}
         </p>
       </div>
+
+      {/* Section -1: Admin Abuse Report Moderation (VZ Mail & VZ Links) */}
+      <AdminModerationPanel lang={lang} />
 
       {/* Section 0: Live Worker Health & Provider Diagnostics (/api/health) */}
       <section className="bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-6 space-y-4">

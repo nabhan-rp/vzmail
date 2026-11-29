@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Flag,
   Link2,
   LogIn,
   Pencil,
@@ -27,6 +28,7 @@ import {
 import { InAppSsoNotice } from './InAppSsoNotice';
 import type { ActiveHostView } from './MailLinksTopBar';
 import { QrCodeModal } from './QrCodeModal';
+import { ReportAbuseModal } from './ReportAbuseModal';
 import {
   TurnstileWidget,
   type TurnstileWidgetStatus,
@@ -133,6 +135,7 @@ export function ShortlinkStudio({
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [deletingSlug, setDeletingSlug] = useState<string | null>(null);
+  const [reportShortlinkOpen, setReportShortlinkOpen] = useState(false);
   const [pendingDeleteItem, setPendingDeleteItem] = useState<ShortlinkRecord | null>(null);
   const [editingItem, setEditingItem] = useState<ShortlinkRecord | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -982,6 +985,25 @@ export function ShortlinkStudio({
         )}
       </section>
 
+      {/* Subtle Abuse Reporting Utility Strip for imy.li Shortlinks */}
+      <div className="pt-2 border-t border-slate-200 dark:border-[#1E2330] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+        <span>
+          {lang === 'id'
+            ? `Menemukan tautan ${domain}/s/ yang mengarah ke phishing, spam, atau penipuan?`
+            : `Found a ${domain}/s/ link leading to phishing, spam, or a scam?`}
+        </span>
+        <button
+          type="button"
+          onClick={() => setReportShortlinkOpen(true)}
+          className="inline-flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Flag className="w-3.5 h-3.5" />
+          <span>
+            {lang === 'id' ? 'Laporkan tautan imy.li' : 'Report an imy.li link'}
+          </span>
+        </button>
+      </div>
+
       {/* SSO Shortlink Edit Modal */}
       <EditShortlinkModal
         isOpen={Boolean(editingItem)}
@@ -1090,6 +1112,15 @@ export function ShortlinkStudio({
             : undefined
         }
         onClose={() => setQrTargetRecord(null)}
+      />
+
+      {/* Public Shortlink Abuse Report Modal */}
+      <ReportAbuseModal
+        isOpen={reportShortlinkOpen}
+        onClose={() => setReportShortlinkOpen(false)}
+        service="vz_links_shortlink"
+        initialTarget=""
+        targetMeta={{ domain }}
       />
     </div>
   );

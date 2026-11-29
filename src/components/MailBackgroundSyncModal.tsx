@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import {
   computeNextSyncDelayMs,
   detectDeviceResourceProfile,
@@ -60,6 +61,13 @@ export function MailBackgroundSyncModal({
   const [requestingPermission, setRequestingPermission] = useState(false);
 
   const profile = detectDeviceResourceProfile();
+
+  useModalBackHandler({
+    isOpen: open,
+    onClose,
+    lockBodyScroll: true,
+    id: 'mail-bg-sync',
+  });
 
   useEffect(() => {
     if (!open) return;

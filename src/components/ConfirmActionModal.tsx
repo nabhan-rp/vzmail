@@ -1,6 +1,7 @@
 import { AlertTriangle, Check, Copy, ShieldAlert, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import { copyTextSafely } from '../utils/clipboard';
 
 export interface ConfirmSecondaryAction {
@@ -50,16 +51,26 @@ export function ConfirmActionModal({
   const [copiedPhrase, setCopiedPhrase] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  useModalBackHandler({
+    isOpen,
+    onClose: onCancel,
+    disabled: loading,
+    lockBodyScroll: true,
+    id: 'confirm-action',
+  });
+
   useEffect(() => {
     if (!isOpen) return;
     setTypedValue('');
     setCopiedPhrase(false);
 
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
 
     const focusTimer = window.setTimeout(() => {
-      if (requireTypedText) {
+      if (requireTypedText && !isCoarsePointer) {
         inputRef.current?.focus();
       }
     }, 40);
@@ -73,7 +84,6 @@ export function ConfirmActionModal({
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.clearTimeout(focusTimer);
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [isOpen, loading, onCancel, requireTypedText]);
@@ -111,9 +121,9 @@ export function ConfirmActionModal({
       />
 
       {/* Dialog Card */}
-      <div className="relative z-10 w-full max-w-md rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#252A36] shadow-2xl overflow-hidden">
+      <div className="relative z-10 w-full max-w-md max-h-[90dvh] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#252A36] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-start justify-between gap-3">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-start justify-between gap-3 shrink-0">
           <div className="flex items-start gap-3 min-w-0">
             <div
               className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
@@ -142,14 +152,14 @@ export function ConfirmActionModal({
             disabled={loading}
             onClick={onCancel}
             aria-label={lang === 'id' ? 'Tutup dialog' : 'Close dialog'}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1D222E] transition-colors cursor-pointer disabled:opacity-50"
+            className="min-h-[40px] min-w-[40px] -mr-1.5 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1D222E] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
           <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
             {description}
           </p>
@@ -208,7 +218,7 @@ export function ConfirmActionModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 bg-[#FAFAFA] dark:bg-[#0D1016] border-t border-slate-200 dark:border-[#232732] flex flex-col gap-2">
+        <div className="px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] bg-[#FAFAFA] dark:bg-[#0D1016] border-t border-slate-200 dark:border-[#232732] flex flex-col gap-2 shrink-0">
           <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
             <button
               type="button"

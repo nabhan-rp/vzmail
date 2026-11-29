@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useEffect } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import type { OperatingSystem } from '../hooks/usePwaInstall';
 
 interface PwaInstallModalProps {
@@ -37,6 +38,13 @@ export function PwaInstallModal({
   canPromptNative,
   onPromptInstall,
 }: PwaInstallModalProps) {
+  useModalBackHandler({
+    isOpen,
+    onClose,
+    lockBodyScroll: true,
+    id: 'pwa-install',
+  });
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {

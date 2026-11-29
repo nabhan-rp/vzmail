@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import {
   MAIL_ATTACHMENT_MAX_COUNT,
   MAIL_ATTACHMENT_MAX_TOTAL_BYTES,
@@ -149,6 +150,20 @@ export function MailFloatingComposer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const vzFilesInputRef = useRef<HTMLInputElement | null>(null);
   const [dragActive, setDragActive] = useState(false);
+
+  useModalBackHandler({
+    isOpen: mode === 'floating' || mode === 'fullscreen',
+    onClose: () => {
+      if (mode === 'fullscreen') {
+        onChangeMode('floating');
+      } else {
+        onChangeMode('minimized');
+      }
+    },
+    disabled: sending,
+    lockBodyScroll: mode === 'fullscreen',
+    id: 'mail-composer',
+  });
 
   // Inline "Add Link / Direct Media" drawer state
   const [linkPanelOpen, setLinkPanelOpen] = useState(false);

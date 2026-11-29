@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import { copyTextSafely } from '../utils/clipboard';
 import type { BioQrDesignConfig } from '../utils/linksModel';
 import {
@@ -52,6 +53,13 @@ export function QrCodeModal({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState<'png' | 'svg' | null>(null);
+
+  useModalBackHandler({
+    isOpen,
+    onClose,
+    lockBodyScroll: true,
+    id: 'qr-code-modal',
+  });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -100,9 +108,9 @@ export function QrCodeModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-2xl overflow-hidden">
+      <div className="w-full max-w-md max-h-[92dvh] bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-start justify-between gap-3">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-start justify-between gap-3 shrink-0">
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white font-display">
               <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
@@ -118,14 +126,14 @@ export function QrCodeModal({
             type="button"
             onClick={onClose}
             aria-label={lang === 'id' ? 'Tutup' : 'Close'}
-            className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1B202B] cursor-pointer shrink-0"
+            className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1B202B] cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 sm:p-6 space-y-5">
+        <div className="p-5 sm:p-6 space-y-5 flex-1 min-h-0 overflow-y-auto overscroll-contain">
           <div className="flex items-center justify-center p-5 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]">
             <StylizedQrCode
               ref={svgRef}
@@ -257,6 +265,13 @@ export function MailQrModal({
       setCustomAliasTag('');
     }
   }, [isOpen, initialEmail, primaryEmail, displayName, username]);
+
+  useModalBackHandler({
+    isOpen,
+    onClose,
+    lockBodyScroll: true,
+    id: 'mail-qr-modal',
+  });
 
   useEffect(() => {
     if (!isOpen) return;

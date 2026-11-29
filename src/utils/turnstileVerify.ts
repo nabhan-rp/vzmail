@@ -4,13 +4,15 @@
  * and Express local dev server (`server.ts`).
  *
  * Security model for POST /api/links/shortlinks:
- *   1. Verified Auth0 SSO JWT (`auth0_jwt`) or Relay Token (`relay_token`) -> bypass Turnstile.
- *   2. Trusted VZ Ecosystem API Key (`X-VZ-Ecosystem-Key` or `X-VZ-Relay-Token`, constant-time) -> bypass Turnstile.
+ *   1. Verified Auth0 SSO JWT (`auth0_jwt` across official VZ Ecosystem Client IDs), Auth0 `/userinfo`
+ *      (`auth0_userinfo`), or Relay Token (`relay_token`) -> bypass Turnstile.
+ *   2. Trusted VZ Ecosystem API Key (`X-VZ-Ecosystem-Key` against single or CSV keys, or `X-VZ-Relay-Token`,
+ *      constant-time) -> bypass Turnstile.
  *   3. If client explicitly supplies a Turnstile token and server secret is configured -> ALWAYS verify via `siteverify`.
- *   4. Scoped Trusted VZ Ecosystem Browser Origin (HTTPS allowlist for active sibling services + optional
- *      `VZ_ECOSYSTEM_ALLOWED_ORIGINS`) -> bypass Turnstile.
- *      NOTE: `links.vz.gay`, `mail.vz.gay`, `imy.li`, `www.imy.li`, and `*.imy.li` are ALWAYS excluded from Origin bypass
- *      so anonymous public users on the shortener UI MUST pass Cloudflare Turnstile.
+ *   4. Scoped Trusted VZ Ecosystem Browser `Origin` or HTTPS `Referer` fallback (strict HTTPS allowlist for active
+ *      sibling services + optional `VZ_ECOSYSTEM_ALLOWED_ORIGINS`) -> bypass Turnstile (protected by IP burst limiter).
+ *      NOTE: `links.vz.gay`, `mail.vz.gay`, `imy.li`, `www.imy.li`, and `*.imy.li` are ALWAYS excluded from Origin/Referer
+ *      bypass so anonymous public users on the shortener UI MUST pass Cloudflare Turnstile.
  *   5. Public anonymous requests -> strict Cloudflare Turnstile `siteverify` in production (fail-closed if secret missing);
  *      automatic dev/preview bypass strictly on local/preview hosts when Turnstile secret is unset.
  */
@@ -229,6 +231,31 @@ export function isTrustedVzEcosystemOrigin(
 }
 
 /**
+ * Extracts and validates the HTTPS origin from an HTTP `Referer` header against the exact
+ * same strict VZ ecosystem allowlist (never allowing `links.vz.gay`, `mail.vz.gay`, or `*.imy.li`).
+ * Used as a safe fallback when a sibling service proxy or browser context omits `Origin`.
+ */
+export function resolveTrustedVzEcosystemReferer(
+  refererHeader?: string | null,
+  extraAllowedOriginsCsv?: string | null
+): string | null {
+  const raw = (refererHeader || '').trim();
+  if (!raw) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password || parsed.port) return null;
+
+  return resolveTrustedVzEcosystemOrigin(parsed.origin, extraAllowedOriginsCsv);
+}
+
+/**
  * Builds strict, non-wildcard CORS headers for verified VZ ecosystem origins.
  * Returns an empty object `{}` for untrusted or absent origins.
  */
@@ -281,10 +308,42 @@ export async function constantTimeSecretMatch(
   return diff === 0;
 }
 
+export async function constantTimeSecretMatchAny(
+  provided?: string | null,
+  singleExpected?: string | null,
+  expectedCsv?: string | null
+): Promise<boolean> {
+  const candidate = (provided || '').trim();
+  if (!candidate) return false;
+
+  const expectedList: string[] = [];
+  const primary = (singleExpected || '').trim();
+  if (primary) expectedList.push(primary);
+
+  const rawCsv = (expectedCsv || '').trim();
+  if (rawCsv) {
+    for (const part of rawCsv.split(',')) {
+      const key = part.trim();
+      if (key) expectedList.push(key);
+    }
+  }
+
+  if (expectedList.length === 0) return false;
+
+  let matched = false;
+  for (const expected of expectedList) {
+    if (await constantTimeSecretMatch(candidate, expected)) {
+      matched = true;
+    }
+  }
+  return matched;
+}
+
 export type ShortlinkAntiBotMode =
   | 'auth0_sso_bypass'
   | 'vz_ecosystem_api_key'
   | 'vz_ecosystem_origin'
+  | 'vz_ecosystem_referer'
   | 'turnstile_verified'
   | 'local_dev_bypass';
 
@@ -303,13 +362,16 @@ export type ShortlinkAntiBotResult =
     };
 
 export interface VerifyShortlinkAntiBotOptions {
-  /** True only when a real Auth0 RS256 JWT or Relay Token has been cryptographically verified. */
+  /** True only when a real Auth0 RS256 JWT, `/userinfo` token, or Relay Token has been verified. */
   hasVerifiedAuth0Sso?: boolean;
   ecosystemKeyHeader?: string | null;
   expectedEcosystemApiKey?: string | null;
+  /** Optional comma-separated list of rotated VZ Ecosystem API keys (`VZ_ECOSYSTEM_API_KEYS`). */
+  expectedEcosystemApiKeysCsv?: string | null;
   relayTokenHeader?: string | null;
   expectedRelayToken?: string | null;
   originHeader?: string | null;
+  refererHeader?: string | null;
   extraAllowedOriginsCsv?: string | null;
   turnstileToken?: string | null;
   turnstileSecretKey?: string | null;
@@ -408,11 +470,12 @@ export async function verifyShortlinkAntiBotGuard(
     return { ok: true, mode: 'auth0_sso_bypass' };
   }
 
-  // Path 2: Trusted VZ Ecosystem API Key or Relay Token (constant-time)
+  // Path 2: Trusted VZ Ecosystem API Key (single or CSV) or Relay Token (constant-time)
   if (
-    (await constantTimeSecretMatch(
+    (await constantTimeSecretMatchAny(
       options.ecosystemKeyHeader,
-      options.expectedEcosystemApiKey
+      options.expectedEcosystemApiKey,
+      options.expectedEcosystemApiKeysCsv
     )) ||
     (await constantTimeSecretMatch(
       options.relayTokenHeader,
@@ -432,7 +495,8 @@ export async function verifyShortlinkAntiBotGuard(
   // ALWAYS validate via Cloudflare siteverify so no issued widget token goes unverified.
   const shouldForceSiteverifyForSuppliedToken = Boolean(token && secretKey);
 
-  // Path 4: Scoped Trusted VZ Ecosystem Browser Origin (only when no Turnstile token was submitted)
+  // Path 4: Scoped Trusted VZ Ecosystem Browser Origin or HTTPS Referer fallback
+  // (only when no Turnstile token was submitted)
   if (!shouldForceSiteverifyForSuppliedToken) {
     const trustedOrigin = resolveTrustedVzEcosystemOrigin(
       options.originHeader,
@@ -443,6 +507,18 @@ export async function verifyShortlinkAntiBotGuard(
         ok: true,
         mode: 'vz_ecosystem_origin',
         trustedOrigin,
+      };
+    }
+
+    const trustedRefererOrigin = resolveTrustedVzEcosystemReferer(
+      options.refererHeader,
+      options.extraAllowedOriginsCsv
+    );
+    if (trustedRefererOrigin) {
+      return {
+        ok: true,
+        mode: 'vz_ecosystem_referer',
+        trustedOrigin: trustedRefererOrigin,
       };
     }
   }

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import {
   AVATAR_OUTPUT_SIZE,
   clampAvatarCropOffsets,
@@ -92,6 +93,14 @@ export function BioAvatarCropModal({
       URL.revokeObjectURL(url);
     };
   }, [isOpen, imageFile]);
+
+  useModalBackHandler({
+    isOpen: isOpen && Boolean(imageFile),
+    onClose: onCancel,
+    disabled: uploading,
+    lockBodyScroll: true,
+    id: 'bio-avatar-crop',
+  });
 
   // Close on Escape key when not uploading
   useEffect(() => {
@@ -280,9 +289,9 @@ export function BioAvatarCropModal({
       aria-modal="true"
       aria-labelledby="bio-avatar-crop-title"
     >
-      <div className="w-full max-w-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#252A36] rounded-2xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-md max-h-[92dvh] bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#252A36] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2
               id="bio-avatar-crop-title"
@@ -302,14 +311,14 @@ export function BioAvatarCropModal({
             onClick={onCancel}
             disabled={uploading}
             aria-label="Close"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1E2430] disabled:opacity-40 cursor-pointer"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1E2430] disabled:opacity-40 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Crop Viewport or Direct Server Conversion Notice */}
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
           {previewUnavailable ? (
             <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 space-y-2 text-xs text-slate-700 dark:text-slate-200">
               <div className="font-semibold text-blue-800 dark:text-blue-300">
@@ -475,7 +484,7 @@ export function BioAvatarCropModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0E1117] flex flex-wrap items-center justify-between gap-2">
+        <div className="px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0E1117] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => void onConfirmDirectServer(imageFile)}

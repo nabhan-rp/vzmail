@@ -57,12 +57,33 @@ import {
   buildLlmsFullTxt,
   buildLlmsTxt,
 } from './src/utils/seoConfig.ts';
-import { isLocalDevHostname } from './src/utils/auth0JwtVerify.ts';
+import {
+  isLocalDevHostname,
+  isVerifiedAdminAuth,
+} from './src/utils/auth0JwtVerify.ts';
 import {
   buildVzEcosystemCorsHeaders,
   resolveTurnstileSecretKey,
   verifyShortlinkAntiBotGuard,
 } from './src/utils/turnstileVerify.ts';
+import {
+  MAX_BLOCKLIST_RULES_PER_USER,
+  MAX_REPORT_DETAILS_CHARS,
+  computeAbuseReportCounts,
+  doesSenderMatchAnyBlockRule,
+  hashReporterIp,
+  isValidReportCategory,
+  isValidReportService,
+  isValidReportStatus,
+  normalizeAbuseReportTarget,
+  normalizeBlockPattern,
+  type AbuseReportCategory,
+  type AbuseReportRecord,
+  type AbuseReportService,
+  type AbuseReportStatus,
+  type BlockMatchType,
+  type MailBlockRule,
+} from './src/utils/blockReportModel.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -116,6 +137,9 @@ const lastLocalInboundMeta: Map<string, { receivedAt: string; fromDomain: string
 const localEphemeralAttachments: Map<string, StoredEphemeralAttachment> = new Map();
 const outboundQuotaCounter: Map<string, { date: string; count: number }> = new Map();
 const localShortlinks: Map<string, ShortlinkRecord> = new Map();
+const localMailBlocklists: Map<string, MailBlockRule[]> = new Map();
+const localAbuseReports: Map<string, AbuseReportRecord> = new Map();
+const localReportRateLimit: Map<string, { hourBucket: string; count: number }> = new Map();
 const localBioWorkspaces: Map<string, BioWorkspaceData> = new Map();
 const localBioAvatars: Map<
   string,
@@ -300,13 +324,15 @@ async function startServer() {
     return clean;
   };
 
-  const { apiGuardMiddleware, requireAuthenticatedUser } = createExpressAuthMiddleware({
-    auth0Domain: process.env.AUTH0_DOMAIN || process.env.VITE_AUTH0_DOMAIN || 'accounts.vz.gay',
-    mailClientId: process.env.AUTH0_MAIL_CLIENT_ID || process.env.VITE_AUTH0_MAIL_CLIENT_ID,
-    linksClientId: process.env.AUTH0_LINKS_CLIENT_ID || process.env.VITE_AUTH0_LINKS_CLIENT_ID,
-    relayAuthToken: process.env.RELAY_AUTH_TOKEN,
-    allowLocalDevAuthEnv: process.env.ALLOW_LOCAL_DEV_AUTH === 'true',
-  });
+  const { apiGuardMiddleware, requireAuthenticatedUser, ecosystemClientIds } =
+    createExpressAuthMiddleware({
+      auth0Domain: process.env.AUTH0_DOMAIN || process.env.VITE_AUTH0_DOMAIN || 'accounts.vz.gay',
+      mailClientId: process.env.AUTH0_MAIL_CLIENT_ID || process.env.VITE_AUTH0_MAIL_CLIENT_ID,
+      linksClientId: process.env.AUTH0_LINKS_CLIENT_ID || process.env.VITE_AUTH0_LINKS_CLIENT_ID,
+      ecosystemClientIdsCsv: process.env.AUTH0_ECOSYSTEM_CLIENT_IDS,
+      relayAuthToken: process.env.RELAY_AUTH_TOKEN,
+      allowLocalDevAuthEnv: process.env.ALLOW_LOCAL_DEV_AUTH === 'true',
+    });
 
   // Baseline security headers for local dev & Cloud Run preview
   app.use((_req, res, next) => {
@@ -395,7 +421,12 @@ async function startServer() {
         turnstileHostnamesConfigured: Boolean(
           (process.env.TURNSTILE_HOSTNAMES || '').trim()
         ),
-        vzEcosystemApiKeyConfigured: Boolean(process.env.VZ_ECOSYSTEM_API_KEY),
+        vzEcosystemApiKeyConfigured: Boolean(
+          (process.env.VZ_ECOSYSTEM_API_KEY || '').trim() ||
+            (process.env.VZ_ECOSYSTEM_API_KEYS || '').trim()
+        ),
+        vzEcosystemSsoCrossAppEnabled: true,
+        vzEcosystemAuth0ClientCount: ecosystemClientIds.length,
       },
       pendingInMemoryPackets: ephemeralQueue.size,
       timestamp: new Date().toISOString(),
@@ -604,6 +635,18 @@ async function startServer() {
 
     const resolved = resolveCanonicalEmail(toAddress, DEFAULT_SUPPORTED_DOMAINS);
     if (!(await requireAuthenticatedUser(req, res, resolved.canonicalUsername))) return;
+
+    const ownerRules = localMailBlocklists.get(resolved.canonicalUsername) || [];
+    const matchedBlock = doesSenderMatchAnyBlockRule(fromAddress, ownerRules);
+    if (matchedBlock) {
+      res.status(403).json({
+        ok: false,
+        blocked: true,
+        matchedRule: matchedBlock,
+        error: `Pengirim ${fromAddress} diblokir oleh aturan ${matchedBlock.matchType === 'domain' ? `domain @${matchedBlock.pattern}` : matchedBlock.pattern} (SMTP 550).`,
+      });
+      return;
+    }
 
     const packetId = generateSecureId('cf-pkt');
     const packet: EphemeralMailPacket = {
@@ -1138,23 +1181,35 @@ async function startServer() {
   });
 
   app.post('/api/links/shortlinks', async (req, res) => {
-    const ownerUser =
+    const requestedOwnerUser =
       typeof req.body?.ownerUser === 'string' && req.body.ownerUser.trim()
         ? sanitizeHandle(req.body.ownerUser)
         : null;
+    let ownerUser: string | null = requestedOwnerUser;
 
     let hasVerifiedAuth0Sso = false;
     const rawAuthHeader = (req.header('authorization') || '').trim();
-    if (ownerUser) {
-      const verifiedAuth = await requireAuthenticatedUser(req, res, ownerUser);
+    const hasBearerHeader = /^bearer\s+/i.test(rawAuthHeader);
+    const ecosystemAuthOptions = {
+      allowEcosystemClientIds: true,
+      allowOpaqueUserinfoFallback: true,
+    };
+
+    if (requestedOwnerUser || hasBearerHeader) {
+      const verifiedAuth = await requireAuthenticatedUser(
+        req,
+        res,
+        requestedOwnerUser || undefined,
+        ecosystemAuthOptions
+      );
       if (!verifiedAuth) return;
       hasVerifiedAuth0Sso =
-        verifiedAuth.mode === 'auth0_jwt' || verifiedAuth.mode === 'relay_token';
-    } else if (/^bearer\s+/i.test(rawAuthHeader)) {
-      const verifiedAuth = await requireAuthenticatedUser(req, res);
-      if (!verifiedAuth) return;
-      hasVerifiedAuth0Sso =
-        verifiedAuth.mode === 'auth0_jwt' || verifiedAuth.mode === 'relay_token';
+        verifiedAuth.mode === 'auth0_jwt' ||
+        verifiedAuth.mode === 'auth0_userinfo' ||
+        verifiedAuth.mode === 'relay_token';
+      if (!ownerUser && verifiedAuth.user?.canonicalUsername) {
+        ownerUser = verifiedAuth.user.canonicalUsername;
+      }
     }
 
     const reqHost = (req.hostname || 'localhost').toLowerCase();
@@ -1168,9 +1223,11 @@ async function startServer() {
       hasVerifiedAuth0Sso,
       ecosystemKeyHeader: req.header('x-vz-ecosystem-key'),
       expectedEcosystemApiKey: process.env.VZ_ECOSYSTEM_API_KEY,
+      expectedEcosystemApiKeysCsv: process.env.VZ_ECOSYSTEM_API_KEYS,
       relayTokenHeader: req.header('x-vz-relay-token'),
       expectedRelayToken: process.env.RELAY_AUTH_TOKEN,
       originHeader: req.header('origin'),
+      refererHeader: req.header('referer'),
       extraAllowedOriginsCsv: process.env.VZ_ECOSYSTEM_ALLOWED_ORIGINS,
       turnstileToken: String(
         req.body?.turnstileToken ?? req.body?.['cf-turnstile-response'] ?? ''
@@ -1193,7 +1250,10 @@ async function startServer() {
       return;
     }
 
-    if (antiBot.mode === 'vz_ecosystem_origin' && clientIp) {
+    if (
+      (antiBot.mode === 'vz_ecosystem_origin' || antiBot.mode === 'vz_ecosystem_referer') &&
+      clientIp
+    ) {
       if (!checkLocalShortlinkOriginBurstLimit(clientIp)) {
         res.status(429).json({
           ok: false,
@@ -2041,6 +2101,287 @@ async function startServer() {
         error: 'Gagal menghubungi layanan search.vz.gay.',
       });
     }
+  });
+
+  // VZ Mail Blocklist Management (`/api/mail/blocklist` & `/api/mail/blocklist/:id`)
+  app.get('/api/mail/blocklist', async (req, res) => {
+    const auth = await requireAuthenticatedUser(req, res);
+    if (!auth) return;
+    const ownerUser = sanitizeHandle(
+      String(req.query.username || auth.user?.canonicalUsername || '')
+    );
+    if (!ownerUser) {
+      res.status(400).json({ ok: false, error: 'Parameter username diperlukan.' });
+      return;
+    }
+    if (!(await requireAuthenticatedUser(req, res, ownerUser))) return;
+
+    const items = localMailBlocklists.get(ownerUser) || [];
+    res.json({ ok: true, ownerUser, items, total: items.length });
+  });
+
+  app.post('/api/mail/blocklist', async (req, res) => {
+    const auth = await requireAuthenticatedUser(req, res);
+    if (!auth) return;
+    const ownerUser = sanitizeHandle(
+      String(req.body?.username || auth.user?.canonicalUsername || '')
+    );
+    if (!ownerUser) {
+      res.status(400).json({ ok: false, error: 'Username pemilik kotak masuk diperlukan.' });
+      return;
+    }
+    if (!(await requireAuthenticatedUser(req, res, ownerUser))) return;
+
+    const matchType: BlockMatchType = req.body?.matchType === 'domain' ? 'domain' : 'email';
+    const normalizedPattern = normalizeBlockPattern(matchType, String(req.body?.pattern || ''));
+    if (!normalizedPattern) {
+      res.status(400).json({
+        ok: false,
+        error:
+          matchType === 'domain'
+            ? 'Format domain tidak valid (contoh: spammer.tld).'
+            : 'Format alamat email pengirim tidak valid.',
+      });
+      return;
+    }
+
+    const ownExactAddress = `${ownerUser}@imy.li`.toLowerCase();
+    if (matchType === 'email' && normalizedPattern === ownExactAddress) {
+      res
+        .status(400)
+        .json({ ok: false, error: 'Tidak dapat memblokir alamat email utama Anda sendiri.' });
+      return;
+    }
+
+    const existing = localMailBlocklists.get(ownerUser) || [];
+    const duplicate = existing.find(
+      (r) => r.matchType === matchType && r.pattern === normalizedPattern
+    );
+    if (duplicate) {
+      res.json({ ok: true, rule: duplicate, duplicate: true, total: existing.length });
+      return;
+    }
+    if (existing.length >= MAX_BLOCKLIST_RULES_PER_USER) {
+      res.status(400).json({
+        ok: false,
+        error: `Batas maksimum ${MAX_BLOCKLIST_RULES_PER_USER} aturan blokir per akun telah tercapai.`,
+      });
+      return;
+    }
+
+    const rule: MailBlockRule = {
+      id: generateSecureId('blk'),
+      ownerUser,
+      matchType,
+      pattern: normalizedPattern,
+      reason: stripHeaderInjection(String(req.body?.reason || req.body?.note || ''), 200),
+      createdAt: new Date().toISOString(),
+    };
+    const next = [rule, ...existing];
+    localMailBlocklists.set(ownerUser, next);
+    res.status(201).json({ ok: true, rule, duplicate: false, total: next.length });
+  });
+
+  app.delete('/api/mail/blocklist/:id', async (req, res) => {
+    const auth = await requireAuthenticatedUser(req, res);
+    if (!auth) return;
+    const ruleId = String(req.params.id || '').trim();
+    const ownerUser = sanitizeHandle(
+      String(req.query.username || auth.user?.canonicalUsername || '')
+    );
+    if (!ownerUser || !ruleId) {
+      res.status(400).json({ ok: false, error: 'Parameter username dan id diperlukan.' });
+      return;
+    }
+    if (!(await requireAuthenticatedUser(req, res, ownerUser))) return;
+
+    const existing = localMailBlocklists.get(ownerUser) || [];
+    const next = existing.filter((r) => r.id !== ruleId);
+    if (next.length === existing.length) {
+      res.status(404).json({ ok: false, error: 'Aturan blokir tidak ditemukan.' });
+      return;
+    }
+    localMailBlocklists.set(ownerUser, next);
+    res.json({ ok: true, deleted: true, id: ruleId, remaining: next.length });
+  });
+
+  // Abuse & Spam Reporting (`POST /api/reports`) — VZ Mail + VZ Links
+  app.post('/api/reports', async (req, res) => {
+    const rawService = String(req.body?.service || '').trim();
+    if (!isValidReportService(rawService)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Layanan laporan tidak valid (gunakan vz_mail, vz_links_shortlink, atau vz_links_bio).',
+      });
+      return;
+    }
+    const rawCategory = String(req.body?.category || '').trim();
+    if (!isValidReportCategory(rawCategory)) {
+      res.status(400).json({ ok: false, error: 'Kategori laporan tidak valid.' });
+      return;
+    }
+
+    let reporterUser = 'anonymous';
+    if (rawService === 'vz_mail') {
+      const auth = await requireAuthenticatedUser(req, res);
+      if (!auth) return;
+      reporterUser = auth.user?.canonicalUsername || 'local-dev';
+    } else if (typeof req.headers.authorization === 'string' && req.headers.authorization.trim()) {
+      const auth = await requireAuthenticatedUser(req, res, undefined, {
+        allowEcosystemClientIds: true,
+        allowOpaqueUserinfoFallback: true,
+      });
+      if (!auth) return;
+      if (auth.user?.canonicalUsername) reporterUser = auth.user.canonicalUsername;
+    }
+
+    const normalizedTarget = normalizeAbuseReportTarget(
+      rawService,
+      String(req.body?.targetValue || '')
+    );
+    if (!normalizedTarget) {
+      res
+        .status(400)
+        .json({ ok: false, error: 'Target laporan tidak valid untuk layanan yang dipilih.' });
+      return;
+    }
+
+    const rawIp =
+      String(req.headers['cf-connecting-ip'] || '').trim() ||
+      String(req.headers['x-forwarded-for'] || '').split(',')[0]?.trim() ||
+      req.socket.remoteAddress ||
+      'local';
+    const ipHash = await hashReporterIp(rawIp);
+    const hourBucket = new Date().toISOString().slice(0, 13);
+    const prevRl = localReportRateLimit.get(ipHash);
+    const nextCount = prevRl && prevRl.hourBucket === hourBucket ? prevRl.count + 1 : 1;
+    if (nextCount > 10) {
+      res.status(429).json({
+        ok: false,
+        error: 'Terlalu banyak laporan dari koneksi Anda. Silakan coba lagi dalam 1 jam.',
+      });
+      return;
+    }
+    localReportRateLimit.set(ipHash, { hourBucket, count: nextCount });
+
+    const nowIso = new Date().toISOString();
+    const report: AbuseReportRecord = {
+      id: generateSecureId('rep'),
+      service: rawService,
+      targetType: normalizedTarget.targetType,
+      targetValue: normalizedTarget.targetValue,
+      category: rawCategory as AbuseReportCategory,
+      details: stripHeaderInjection(String(req.body?.details || ''), MAX_REPORT_DETAILS_CHARS),
+      reporterUser,
+      reporterIpHash: ipHash,
+      status: 'open',
+      adminNote: '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    localAbuseReports.set(report.id, report);
+    res.status(201).json({
+      ok: true,
+      report: {
+        id: report.id,
+        service: report.service,
+        targetType: report.targetType,
+        targetValue: report.targetValue,
+        category: report.category,
+        status: report.status,
+        createdAt: report.createdAt,
+      },
+    });
+  });
+
+  // Admin Moderation Endpoints (`GET /api/admin/reports` & `PATCH /api/admin/reports/:id`)
+  app.get('/api/admin/reports', async (req, res) => {
+    const auth = await requireAuthenticatedUser(req, res);
+    if (!auth) return;
+    if (!isVerifiedAdminAuth(auth, process.env.ADMIN_OWNER_EMAIL)) {
+      res
+        .status(403)
+        .json({ ok: false, error: 'Akses ditolak. Endpoint moderasi khusus akun Admin VZ.' });
+      return;
+    }
+
+    const rawStatus = String(req.query.status || 'all').trim();
+    const rawService = String(req.query.service || 'all').trim();
+    const statusFilter: AbuseReportStatus | 'all' =
+      rawStatus === 'all' ? 'all' : isValidReportStatus(rawStatus) ? rawStatus : 'all';
+    const serviceFilter: AbuseReportService | 'all' =
+      rawService === 'all' ? 'all' : isValidReportService(rawService) ? rawService : 'all';
+
+    const allItems = Array.from(localAbuseReports.values()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    const items = allItems.filter((item) => {
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (serviceFilter !== 'all' && item.service !== serviceFilter) return false;
+      return true;
+    });
+
+    res.json({
+      ok: true,
+      items,
+      counts: computeAbuseReportCounts(allItems),
+    });
+  });
+
+  app.patch('/api/admin/reports/:id', async (req, res) => {
+    const auth = await requireAuthenticatedUser(req, res);
+    if (!auth) return;
+    if (!isVerifiedAdminAuth(auth, process.env.ADMIN_OWNER_EMAIL)) {
+      res
+        .status(403)
+        .json({ ok: false, error: 'Akses ditolak. Endpoint moderasi khusus akun Admin VZ.' });
+      return;
+    }
+
+    const reportId = String(req.params.id || '').trim();
+    const existing = localAbuseReports.get(reportId);
+    if (!existing) {
+      res.status(404).json({ ok: false, error: 'Laporan tidak ditemukan.' });
+      return;
+    }
+
+    let nextStatus: AbuseReportStatus | undefined;
+    if (typeof req.body?.status === 'string' && req.body.status.trim()) {
+      const trimmedStatus = req.body.status.trim();
+      if (!isValidReportStatus(trimmedStatus)) {
+        res.status(400).json({ ok: false, error: 'Status moderasi tidak valid.' });
+        return;
+      }
+      nextStatus = trimmedStatus;
+    }
+
+    let shortlinkDisabled = false;
+    if (req.body?.action === 'disable_shortlink' && existing.service === 'vz_links_shortlink') {
+      const slug = sanitizeShortlinkSlugInput(existing.targetValue);
+      if (slug && localShortlinks.has(slug)) {
+        localShortlinks.delete(slug);
+        shortlinkDisabled = true;
+      }
+      if (!nextStatus) nextStatus = 'resolved';
+    }
+
+    const defaultNote =
+      req.body?.action === 'disable_shortlink' && !req.body?.adminNote
+        ? `Shortlink imy.li/s/${existing.targetValue} dinonaktifkan oleh Admin.`
+        : req.body?.adminNote;
+
+    const updated: AbuseReportRecord = {
+      ...existing,
+      status: nextStatus ?? existing.status,
+      adminNote:
+        typeof defaultNote === 'string'
+          ? stripHeaderInjection(defaultNote, 400)
+          : existing.adminNote,
+      updatedAt: new Date().toISOString(),
+    };
+    localAbuseReports.set(reportId, updated);
+
+    res.json({ ok: true, report: updated, shortlinkDisabled });
   });
 
   app.get('/s/:slug', (req, res, next) => {

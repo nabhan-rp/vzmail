@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Language } from '../data/i18n';
+import { useModalBackHandler } from '../hooks/useModalBackHandler';
 import { apiFetch } from '../utils/apiAuthClient';
 import type { LocalMailMessage } from '../utils/localMailDb';
 
@@ -148,6 +149,13 @@ export function MailSearchGroundingDrawer({
   onClose,
   onSelectMessage,
 }: MailSearchGroundingDrawerProps) {
+  useModalBackHandler({
+    isOpen,
+    onClose,
+    lockBodyScroll: true,
+    id: 'mail-search-grounding',
+  });
+
   const [senderInput, setSenderInput] = useState(initialSenderEmail);
   const [activeTab, setActiveTab] = useState<'verify' | 'vz_search' | 'local_history'>('verify');
 

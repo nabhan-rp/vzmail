@@ -178,8 +178,8 @@ export function ChangelogReleasesView({
           </h1>
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
             {lang === 'id'
-              ? 'Riwayat pengembangan lengkap prarilis dari v0.1.0-alpha hingga v0.9.0-dev untuk ekosistem 2-in-1 Cloudflare Worker: email lokal Zero-Retention VZ Mail (mail.vz.gay) serta Link-in-Bio multi-halaman, pemendek URL imy.li/s/, QR Studio, dan kontrol privasi SEO/AI VZ Links (links.vz.gay & *.imy.li).'
-              : 'Complete pre-1.0 development history from v0.1.0-alpha through v0.9.0-dev for the 2-in-1 Cloudflare Worker suite: zero-retention local-first VZ Mail (mail.vz.gay) and multi-page Link-in-Bio, imy.li/s/ shortener, QR Studio, and opt-in Search/AI controls on VZ Links (links.vz.gay & *.imy.li).'}
+              ? `Riwayat pengembangan lengkap prarilis dari v0.1.0-alpha hingga ${CHANGELOG_VERSION} untuk ekosistem 2-in-1 Cloudflare Worker: email lokal Zero-Retention VZ Mail (mail.vz.gay) serta Link-in-Bio multi-halaman, pemendek URL imy.li/s/, QR Studio, dan kontrol privasi SEO/AI VZ Links (links.vz.gay & *.imy.li).`
+              : `Complete pre-1.0 development history from v0.1.0-alpha through ${CHANGELOG_VERSION} for the 2-in-1 Cloudflare Worker suite: zero-retention local-first VZ Mail (mail.vz.gay) and multi-page Link-in-Bio, imy.li/s/ shortener, QR Studio, and opt-in Search/AI controls on VZ Links (links.vz.gay & *.imy.li).`}
           </p>
         </div>
 

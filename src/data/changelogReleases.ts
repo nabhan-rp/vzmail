@@ -31,8 +31,8 @@ export interface ChangelogServiceRelease {
   highlights: ChangelogItem[];
 }
 
-export const CHANGELOG_VERSION = 'v0.9.0-dev';
-export const CHANGELOG_RELEASE_DATE = '2026-11-28';
+export const CHANGELOG_VERSION = 'v0.9.4-dev';
+export const CHANGELOG_RELEASE_DATE = '2026-11-29';
 
 export const CHANGELOG_STAGE_LABELS: Record<
   ChangelogReleaseStage,
@@ -75,6 +75,214 @@ export const CHANGELOG_CATEGORY_LABELS: Record<
 };
 
 export const CHANGELOG_RELEASES: readonly ChangelogServiceRelease[] = [
+  {
+    serviceId: 'vz-mail',
+    affectedServices: ['vz-mail', 'vz-links'],
+    serviceName: 'VZ Mail & VZ Links (Block & Report)',
+    domains: ['mail.vz.gay', 'links.vz.gay', 'imy.li', '*.imy.li'],
+    version: '0.9.4-dev',
+    stage: 'dev',
+    releaseDate: '2026-11-29',
+    codename: {
+      id: 'Blokir Pengirim/Domain Edge SMTP 550 & Pelaporan Penyalahgunaan Terpusat',
+      en: 'Edge SMTP 550 Sender/Domain Blocking & Centralized Abuse Reporting',
+    },
+    summary: {
+      id: 'Menghadirkan fitur Blokir pengirim/domain pada VZ Mail yang langsung menolak email baru di Cloudflare Edge Worker (SMTP 550) sekaligus memindahkan pesan lama ke Sampah, serta sistem Pelaporan Penyalahgunaan untuk VZ Mail, Shortlink imy.li/s/, dan Halaman Bio dengan panel moderasi di Konsol Admin.',
+      en: 'Introduces sender and domain blocking in VZ Mail with immediate Cloudflare Edge Worker SMTP 550 rejection plus local Trash cleanup, alongside abuse reporting for VZ Mail, imy.li shortlinks, and Bio pages with a dedicated Admin Console moderation queue.',
+    },
+    highlights: [
+      {
+        id: 'mail-edge-blocklist-smtp-550',
+        category: 'privacy_security',
+        title: {
+          id: 'Blokir Pengirim & Domain di Edge Worker (SMTP 550) + Pembersihan Lokal',
+          en: 'Edge Worker Sender & Domain Blocking (SMTP 550) + Local Trash Cleanup',
+        },
+        description: {
+          id: 'Pengguna VZ Mail kini dapat memblokir alamat email tertentu maupun seluruh domain langsung dari detail pesan atau modal Kelola Blokir. Aturan disimpan di D1 & disinkronkan ke KV agar Worker menolak email baru sebelum masuk antrean, sekaligus memindahkan pesan lama ke folder Sampah.',
+          en: 'VZ Mail users can block individual sender addresses or entire domains directly from message details or the Blocklist Manager modal. Rules persist in D1 and mirror to KV so the Worker rejects future mail at the edge while moving existing local messages to Trash.',
+        },
+      },
+      {
+        id: 'abuse-report-mail-and-links',
+        category: 'privacy_security',
+        title: {
+          id: 'Pelaporan Spam, Phishing & Penyalahgunaan di VZ Mail, Shortlink & Bio',
+          en: 'Spam, Phishing & Abuse Reporting Across VZ Mail, Shortlinks & Bio Pages',
+        },
+        description: {
+          id: 'Menambahkan tombol Laporkan pada detail email VZ Mail (dengan opsi blokir sekaligus), footer halaman Bio publik *.imy.li, dan studio Shortlink imy.li/s/ dengan perlindungan rate-limit berbasis hash IP (tanpa menyimpan IP mentah).',
+          en: 'Adds abuse reporting actions in VZ Mail message details (with optional one-step sender blocking), public *.imy.li Bio footers, and the imy.li/s/ Shortlink Studio, protected by privacy-preserving SHA-256 IP-hash rate limiting.',
+        },
+      },
+      {
+        id: 'admin-moderation-console',
+        category: 'core',
+        title: {
+          id: 'Panel Moderasi Laporan & Penonaktifan Shortlink di Konsol Admin',
+          en: 'Admin Console Moderation Queue & One-Click Shortlink Takedown',
+        },
+        description: {
+          id: 'Konsol Admin kini menampilkan antrean laporan yang dapat difilter berdasarkan status dan layanan, dilengkapi catatan moderasi, perubahan status (Ditinjau/Selesai/Ditolak), serta aksi Nonaktifkan Shortlink untuk mencabut tautan imy.li/s/ berbahaya secara instan.',
+          en: 'The Admin Console now includes a filterable abuse report queue with status counts, moderator notes, status actions (Reviewing/Resolved/Dismissed), and instant shortlink takedown for abusive imy.li/s/ links.',
+        },
+      },
+    ],
+  },
+  {
+    serviceId: 'vz-mail',
+    affectedServices: ['vz-mail'],
+    serviceName: 'VZ Mail (mail.vz.gay)',
+    domains: ['mail.vz.gay', 'imy.li'],
+    version: '0.9.3-dev',
+    stage: 'dev',
+    releaseDate: '2026-11-29',
+    codename: {
+      id: 'Pemolesan Toast Pengiriman Produksi & Pembersihan Label Simulasi VZ Mail',
+      en: 'VZ Mail Production Delivery Toast Polish & Simulation Label Cleanup',
+    },
+    summary: {
+      id: 'Memperbaiki deteksi status pengiriman live pada VZ Mail sehingga pesan tidak lagi salah menampilkan keterangan "Mode Simulasi Lokal", memperhalus tampilan kotak notifikasi (toast) dengan ikon centang & tombol aksi rapi di mode terang/gelap, serta memindahkan alat uji routing alias (+/.) ke dalam modal Diagnostik.',
+      en: 'Fixes live outbound delivery detection in VZ Mail so sent emails no longer show "Local Relay Simulation", polishes the notification toast with a clean checkmark icon and dual-theme styling, and consolidates the alias routing test utility inside the Diagnostics modal.',
+    },
+    highlights: [
+      {
+        id: 'mail-live-send-toast-fix',
+        category: 'ux_tools',
+        title: {
+          id: 'Notifikasi Kirim Ringkas & Deteksi Status Pengiriman Live Akurat',
+          en: 'Clean Delivery Toast & Accurate Live Outbound Detection',
+        },
+        description: {
+          id: 'Menghapus label "Mode Simulasi Lokal" yang keliru muncul saat pengiriman produksi berhasil; toast kini tampil ringkas ("Email terkirim" · "Ke tujuan@domain") tanpa jargon teknis provider, serta memperbaiki pembacaan providerUsed dan liveEmailDispatched pada tanda terima pesan Terkirim dan Balasan Cepat.',
+          en: 'Removes the mistaken "Local Relay Simulation" label on live sends; toast notifications now read cleanly ("Email sent" · "To recipient@domain") without technical relay jargon, and Sent receipts accurately record live provider status across Composer and Quick Reply.',
+        },
+      },
+      {
+        id: 'mail-toast-visual-polish',
+        category: 'ux_tools',
+        title: {
+          id: 'Desain Toast Dual-Theme Lebih Halus dengan Ikon Centang & Aksi Rapi',
+          en: 'Refined Dual-Theme Toast with Checkmark Badge & Single-Line Action',
+        },
+        description: {
+          id: 'Memperbarui kotak notifikasi mengambang dengan permukaan kontras seimbang untuk mode terang dan gelap, lencana ikon centang zamrud, animasi masuk halus berbasis compositor, dan tombol "Lihat di Terkirim" yang nyaman disentuh di desktop maupun HP.',
+          en: 'Upgrades floating notifications with balanced light/dark surfaces, a crisp emerald check icon, smooth compositor-only entrance animation, and a refined "Open Sent" action button across desktop and mobile.',
+        },
+      },
+      {
+        id: 'mail-diagnostics-alias-consolidation',
+        category: 'core',
+        title: {
+          id: 'Toolbar Lebih Ringkas & Alat Uji Routing Alias Dipindah ke Diagnostik',
+          en: 'Cleaner Workspace Toolbar & Alias Routing Test Moved to Diagnostics',
+        },
+        description: {
+          id: 'Menghapus tombol "Uji Masuk (+/.)" dari toolbar utama dan mengganti tombol simulasi pada kotak masuk kosong dengan aksi harian "Tulis Email Baru" & "Segarkan Antrean", sementara alat "Uji Routing Alias (+/.)" tetap mudah diakses di dalam tab Antrean Inbound pada modal Diagnostik.',
+          en: 'Removes the "Test Inbound (+/.)" button from the main toolbar and replaces the empty-inbox simulation CTA with "Compose Email" and "Refresh Queue", relocating "Test Alias Routing (+/.)" neatly inside the Diagnostics modal.',
+        },
+      },
+    ],
+  },
+  {
+    serviceId: 'vz-links',
+    affectedServices: ['vz-links'],
+    serviceName: 'VZ Links & VZ Ecosystem API',
+    domains: ['imy.li', 'links.vz.gay', 'builder.vz.gay', 'desk.vz.gay', 'files.vz.gay', '*.vz.gay'],
+    version: '0.9.2-dev',
+    stage: 'dev',
+    releaseDate: '2026-11-29',
+    codename: {
+      id: 'Autentikasi SSO Ekosistem 9 Aplikasi Resmi, Fallback Referer & Sinkronisasi Akun Otomatis',
+      en: '9-App Official VZ Ecosystem SSO Auth, Referer Fallback & Auto Account Ownership Sync',
+    },
+    summary: {
+      id: 'Memperbarui gerbang verifikasi API pembuatan shortlink imy.li agar mendukung seluruh 9 Auth0 Client ID resmi ekosistem VZ (termasuk VZ Web Builder & Blog, VZ Desk, VZ Files, VZ Apps, VZ Games, VZ Social & WHMCS), verifikasi token opaque via /userinfo, fallback Referer HTTPS, multi-kunci API ekosistem, serta penyimpanan otomatis tautan ke akun links.vz.gay pembuatnya.',
+      en: 'Upgrades the imy.li shortlink creation API guard to accept all 9 official VZ Ecosystem Auth0 Client IDs (including VZ Web Builder & Blog, VZ Desk, VZ Files, VZ Apps, VZ Games, VZ Social & WHMCS), opaque access token /userinfo verification, HTTPS Referer fallback, multi-key API rotation, and automatic ownership sync into the creator’s links.vz.gay dashboard.',
+    },
+    highlights: [
+      {
+        id: 'ecosystem-sso-9-clients',
+        category: 'privacy_security',
+        title: {
+          id: 'Allowlist Eksplisit 9 Auth0 Client ID Ekosistem VZ + Fallback /userinfo',
+          en: 'Explicit 9-App VZ Ecosystem Auth0 Client ID Allowlist + /userinfo Fallback',
+        },
+        description: {
+          id: 'Endpoint POST /api/links/shortlinks kini memverifikasi tanda tangan RS256 JWKS dari seluruh 9 aplikasi resmi di tenant accounts.vz.gay (serta mendukung token akses opaque/JWE via https://accounts.vz.gay/userinfo), sementara endpoint sensitif VZ Mail, Bio, dan PATCH/DELETE tetap terisolasi ketat pada Client ID VZ Mail & VZ Links.',
+          en: 'POST /api/links/shortlinks now verifies RS256 JWKS signatures across all 9 official accounts.vz.gay applications (plus opaque/JWE access tokens via https://accounts.vz.gay/userinfo), while sensitive VZ Mail, Bio, and PATCH/DELETE endpoints stay strictly isolated to VZ Mail & VZ Links Client IDs.',
+        },
+      },
+      {
+        id: 'ecosystem-auto-owner-sync',
+        category: 'core',
+        title: {
+          id: 'Sinkronisasi Otomatis Tautan Lintas Aplikasi ke Akun links.vz.gay',
+          en: 'Automatic Cross-App Shortlink Sync to links.vz.gay Accounts',
+        },
+        description: {
+          id: 'Setiap shortlink yang dibuat dari builder.vz.gay atau aplikasi VZ lain menggunakan header Authorization: Bearer otomatis terikat ke username kanonik pengguna SSO sehingga langsung muncul di daftar Tautan Pendek Saya pada links.vz.gay lengkap dengan statistik klik & edit slug.',
+          en: 'Shortlinks created from builder.vz.gay or sibling VZ apps with an Authorization: Bearer SSO token automatically bind to the verified user’s canonical handle and immediately appear in their links.vz.gay dashboard with click stats and slug editing.',
+        },
+      },
+      {
+        id: 'ecosystem-referer-multikey',
+        category: 'seo_infra',
+        title: {
+          id: 'Fallback Referer HTTPS Tepercaya & Rotasi Multi-Key Ekosistem',
+          en: 'Trusted HTTPS Referer Fallback & Multi-Key Ecosystem Rotation',
+        },
+        description: {
+          id: 'Menambahkan validasi fallback header Referer HTTPS untuk layanan saudara yang tidak mengirim Origin (dengan eksklusi keras terhadap links.vz.gay, mail.vz.gay & *.imy.li serta batas burst per-IP), sekaligus dukungan VZ_ECOSYSTEM_API_KEYS dan AUTH0_ECOSYSTEM_CLIENT_IDS tanpa downtime.',
+          en: 'Adds strict HTTPS Referer fallback validation for sibling services omitting Origin (hard-excluding links.vz.gay, mail.vz.gay & *.imy.li with per-IP burst limiting), alongside comma-separated VZ_ECOSYSTEM_API_KEYS and AUTH0_ECOSYSTEM_CLIENT_IDS support.',
+        },
+      },
+    ],
+  },
+  {
+    serviceId: 'vz-links',
+    affectedServices: ['vz-links', 'vz-mail'],
+    serviceName: 'VZ Links & VZ Mail (PWA Mobile)',
+    domains: ['links.vz.gay', 'mail.vz.gay', 'imy.li', '*.imy.li'],
+    version: '0.9.1-dev',
+    stage: 'dev',
+    releaseDate: '2026-11-28',
+    codename: {
+      id: 'Perbaikan Bottom Sheet Edit Slug PWA & Tombol Kembali (Back) Seluruh Modal',
+      en: 'Mobile PWA Edit Slug Bottom Sheet & App-Wide Hardware Back Button Fix',
+    },
+    summary: {
+      id: 'Memperbaiki bug PWA HP pada modal Edit Slug yang terpotong dan tidak bisa di-scroll dengan tata letak bottom sheet adaptif terhadap keyboard virtual + tombol Simpan sticky, serta menambahkan pengelola tombol Kembali (Back) terpusat di seluruh modal utama VZ Links dan VZ Mail agar tidak keluar dari aplikasi PWA.',
+      en: 'Fixes the mobile PWA Edit Slug clipping and non-scrollable trap with a keyboard-adaptive bottom sheet and sticky Save bar, plus a centralized LIFO Back-button handler across all main VZ Links and VZ Mail modals so pressing Back closes modals without exiting the PWA.',
+    },
+    highlights: [
+      {
+        id: 'v091-edit-slug-bottom-sheet',
+        category: 'ux_tools',
+        title: {
+          id: 'Bottom Sheet Edit Slug Adaptif Keyboard HP + Header & Tombol Simpan Sticky',
+          en: 'Keyboard-Adaptive Edit Slug Bottom Sheet with Sticky Header & Save Bar',
+        },
+        description: {
+          id: 'Modal Edit Shortlink kini tampil sebagai bottom sheet mobile dengan area scroll internal (overscroll-contain), tinggi dinamis mengikuti Visual Viewport saat keyboard muncul, target sentuh 44px, serta tombol Batal dan Simpan Perubahan selalu terlihat di bagian bawah.',
+          en: 'Edit Shortlink now opens as a mobile bottom sheet with an internal scrollable form body (overscroll-contain), dynamic Visual Viewport height sizing above the soft keyboard, 44px touch targets, and a permanently pinned Cancel/Save bar.',
+        },
+      },
+      {
+        id: 'v091-pwa-back-handler-all-modals',
+        category: 'ux_tools',
+        title: {
+          id: 'Pengelola Tombol Kembali (Back) & Scroll Lock Terpusat Seluruh Modal VZ Links & VZ Mail',
+          en: 'Centralized Hardware Back Button & Scroll Lock Across All VZ Links & VZ Mail Modals',
+        },
+        description: {
+          id: 'Menekan tombol atau gestur Kembali di HP kini menutup modal/drawer teratas secara aman (Edit Slug, QR Code, Crop Avatar, Pratinjau Bio, Konfirmasi, VZ Vault, Komposer Email, Diagnostik, Background Sync, Grounding, Drawer Menu & Pasang PWA) tanpa keluar dari aplikasi PWA atau mereset tab aktif.',
+          en: 'Pressing hardware or gesture Back on mobile now cleanly dismisses the topmost open modal/drawer across VZ Links and VZ Mail without exiting the installed PWA or resetting the active tab.',
+        },
+      },
+    ],
+  },
   {
     serviceId: 'vz-links',
     affectedServices: ['vz-links', 'vz-mail'],

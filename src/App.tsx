@@ -11,6 +11,7 @@ import {
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { CHANGELOG_VERSION } from './data/changelogReleases';
 import { useLanguage } from './hooks/useLanguage';
+import { wasPopStateConsumedByModal } from './hooks/useModalBackHandler';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { useSsoSession } from './hooks/useSsoSession';
 import { useTheme } from './hooks/useTheme';
@@ -224,7 +225,8 @@ export default function App() {
   >(null);
 
   useEffect(() => {
-    const onPopState = () => {
+    const onPopState = (event: PopStateEvent) => {
+      if (wasPopStateConsumedByModal(event)) return;
       setActiveHost(detectInitialHostView());
     };
     window.addEventListener('popstate', onPopState);
