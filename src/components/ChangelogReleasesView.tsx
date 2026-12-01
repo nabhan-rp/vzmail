@@ -178,8 +178,8 @@ export function ChangelogReleasesView({
           </h1>
           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
             {lang === 'id'
-              ? `Riwayat pengembangan lengkap prarilis dari v0.1.0-alpha hingga ${CHANGELOG_VERSION} untuk ekosistem 2-in-1 Cloudflare Worker: email lokal Zero-Retention VZ Mail (mail.vz.gay) serta Link-in-Bio multi-halaman, pemendek URL imy.li/s/, QR Studio, dan kontrol privasi SEO/AI VZ Links (links.vz.gay & *.imy.li).`
-              : `Complete pre-1.0 development history from v0.1.0-alpha through ${CHANGELOG_VERSION} for the 2-in-1 Cloudflare Worker suite: zero-retention local-first VZ Mail (mail.vz.gay) and multi-page Link-in-Bio, imy.li/s/ shortener, QR Studio, and opt-in Search/AI controls on VZ Links (links.vz.gay & *.imy.li).`}
+              ? `Riwayat pengembangan lengkap prarilis dari v0.1.0-alpha hingga ${CHANGELOG_VERSION} untuk ekosistem 2-in-1 Cloudflare Worker: email lokal Zero-Retention VZ Mail (mail.vz.gay) serta Link-in-Bio multi-halaman, pemendek URL imy.li/, QR Studio, dan kontrol privasi SEO/AI VZ Links (links.vz.gay & *.imy.li).`
+              : `Complete pre-1.0 development history from v0.1.0-alpha through ${CHANGELOG_VERSION} for the 2-in-1 Cloudflare Worker suite: zero-retention local-first VZ Mail (mail.vz.gay) and multi-page Link-in-Bio, imy.li/ shortener, QR Studio, and opt-in Search/AI controls on VZ Links (links.vz.gay & *.imy.li).`}
           </p>
         </div>
 
@@ -471,7 +471,7 @@ export function ChangelogReleasesView({
                               className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-[#FAFAFA] dark:bg-[#171C27] hover:bg-slate-100 dark:hover:bg-[#1E2534] border border-slate-200 dark:border-[#282F3E] rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <Scissors className="w-3.5 h-3.5" />
-                              <span>imy.li/s/</span>
+                              <span>imy.li/</span>
                             </button>
                           </>
                         )}

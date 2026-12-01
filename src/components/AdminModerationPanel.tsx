@@ -137,8 +137,8 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ lang
       if (payload.action === 'disable_shortlink') {
         setActionMsg(
           data.shortlinkDisabled
-            ? `Shortlink imy.li/s/${report.targetValue} dinonaktifkan & laporan ditandai selesai.`
-            : `Shortlink imy.li/s/${report.targetValue} sudah tidak aktif; laporan ditandai selesai.`
+            ? `Shortlink imy.li/${report.targetValue} dinonaktifkan & laporan ditandai selesai.`
+            : `Shortlink imy.li/${report.targetValue} sudah tidak aktif; laporan ditandai selesai.`
         );
       } else if (payload.status) {
         setActionMsg(
@@ -280,7 +280,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ lang
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                       <span className="font-mono font-semibold text-slate-900 dark:text-white break-all">
                         {item.service === 'vz_links_shortlink'
-                          ? `imy.li/s/${item.targetValue}`
+                          ? `imy.li/${item.targetValue}`
                           : item.targetValue}
                       </span>
                       <span aria-hidden="true" className="text-slate-400">

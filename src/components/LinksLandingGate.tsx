@@ -253,19 +253,19 @@ export function LinksLandingGate({
           </div>
         </div>
 
-        {/* Right: Direct Shortcut to Standalone URL Shortener (imy.li/s/) */}
+        {/* Right: Direct Shortcut to Standalone URL Shortener (imy.li/) */}
         <div className="lg:col-span-5 flex flex-col justify-between bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-6 sm:p-8 space-y-6">
           <div className="space-y-3">
             <div className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
-              <span>{domain}/s/$RANDOM</span>
+              <span>{domain}/$SLUG</span>
               <span aria-hidden="true"> · </span>
               <span>{lang === 'id' ? 'Bisa Tanpa Login' : 'No Login Needed'}</span>
             </div>
 
             <h2 className="text-xl font-bold text-slate-900 dark:text-white font-display">
               {lang === 'id'
-                ? `Pemendek URL Mandiri (${domain}/s/)`
-                : `Standalone URL Shortener (${domain}/s/)`}
+                ? `Pemendek URL Mandiri (${domain}/)`
+                : `Standalone URL Shortener (${domain}/)`}
             </h2>
 
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -280,13 +280,13 @@ export function LinksLandingGate({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500">Random Code:</span>
                 <span className="text-slate-900 dark:text-white">
-                  https://{domain}/s/k8m2x9
+                  https://{domain}/k8m2x9
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500">Custom Slug:</span>
                 <span className="text-blue-600 dark:text-blue-400">
-                  https://{domain}/s/slug-anda
+                  https://{domain}/slug-anda
                 </span>
               </div>
             </div>
@@ -299,8 +299,8 @@ export function LinksLandingGate({
               <Scissors className="w-4 h-4 shrink-0" />
               <span>
                 {lang === 'id'
-                  ? `Buka Pemendek URL (${domain}/s/)`
-                  : `Open URL Shortener (${domain}/s/)`}
+                  ? `Buka Pemendek URL (${domain}/)`
+                  : `Open URL Shortener (${domain}/)`}
               </span>
               <ArrowRight className="w-4 h-4 shrink-0" />
             </button>

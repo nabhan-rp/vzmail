@@ -31,8 +31,8 @@ export interface ChangelogServiceRelease {
   highlights: ChangelogItem[];
 }
 
-export const CHANGELOG_VERSION = 'v0.9.4-dev';
-export const CHANGELOG_RELEASE_DATE = '2026-11-29';
+export const CHANGELOG_VERSION = 'v0.9.5-dev';
+export const CHANGELOG_RELEASE_DATE = '2026-12-01';
 
 export const CHANGELOG_STAGE_LABELS: Record<
   ChangelogReleaseStage,
@@ -75,6 +75,49 @@ export const CHANGELOG_CATEGORY_LABELS: Record<
 };
 
 export const CHANGELOG_RELEASES: readonly ChangelogServiceRelease[] = [
+  {
+    serviceId: 'vz-links',
+    affectedServices: ['vz-links', 'vz-mail'],
+    serviceName: 'VZ Links (imy.li)',
+    domains: ['imy.li', 'links.vz.gay', 'mail.vz.gay'],
+    version: '0.9.5-dev',
+    stage: 'dev',
+    releaseDate: '2026-12-01',
+    codename: {
+      id: 'Shortlink Langsung imy.li/$slug & Halaman 404 Khusus',
+      en: 'Direct Root imy.li/$slug Shortlinks & Dedicated 404 Page',
+    },
+    summary: {
+      id: 'Pemendek URL VZ Links kini menggunakan format langsung imy.li/$slug untuk tautan yang lebih ringkas, mudah diketik manual, dan langsung mengarahkan (HTTP 302) tanpa halaman perantara, disertai halaman 404 khusus untuk tautan tidak ditemukan.',
+      en: 'VZ Links shortlinks now use the direct imy.li/$slug format for shorter, easy-to-type URLs with instant HTTP 302 redirects and a dedicated HTTP 404 page for missing links.',
+    },
+    highlights: [
+      {
+        id: 'shortlink-direct-root-slug',
+        category: 'core',
+        title: {
+          id: 'Format Tautan Pendek Langsung imy.li/$slug',
+          en: 'Direct imy.li/$slug Shortlink Format',
+        },
+        description: {
+          id: 'Pembuatan shortlink melalui imy.li, links.vz.gay, tab Shortlinks di mail.vz.gay, maupun API ekosistem VZ langsung menghasilkan tautan bersih https://imy.li/$slug dengan pengalihan HTTP 302 instan tanpa mengubah subdomain Bio *.imy.li.',
+          en: 'Shortlinks created from imy.li, links.vz.gay, the mail.vz.gay Shortlinks tab, and VZ ecosystem APIs produce clean https://imy.li/$slug URLs with instant HTTP 302 redirects without affecting *.imy.li Bio subdomains.',
+        },
+      },
+      {
+        id: 'shortlink-dedicated-404-reserved-guard',
+        category: 'ux_tools',
+        title: {
+          id: 'Halaman 404 Khusus Shortlink & Perlindungan Rute Sistem',
+          en: 'Dedicated Shortlink 404 Page & System Route Guard',
+        },
+        description: {
+          id: 'Mengunjungi imy.li/$slug yang tidak terdaftar atau telah dihapus kini mengembalikan halaman HTML 404 khusus yang ringan (tema terang/gelap otomatis & noindex), sementara rute sistem seperti /api, /changelog, /terms, /privacy, dan berkas statis tetap terlindungi.',
+          en: 'Visiting an unregistered or deleted imy.li/$slug returns a lightweight HTTP 404 page with automatic light/dark theming and noindex headers, while system routes and static assets remain protected.',
+        },
+      },
+    ],
+  },
   {
     serviceId: 'vz-mail',
     affectedServices: ['vz-mail', 'vz-links'],

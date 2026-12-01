@@ -43,8 +43,8 @@ export const INITIAL_MAIL_DOMAINS: MailDomainOption[] = [
     isPrimaryDefault: true,
     registryLabel: 'SWITCH Registry (Liechtenstein ccTLD)',
     deliverabilityNote: {
-      id: 'Domain utama produksi saat ini. Reputasi bersih, mendukung $USERNAME@imy.li, bio $USERNAME.imy.li, dan shortlink imy.li/s/$URL.',
-      en: 'Active primary production domain. Clean deliverability supporting $USERNAME@imy.li, $USERNAME.imy.li bio, and imy.li/s/$URL shortlinks.',
+      id: 'Domain utama produksi saat ini. Reputasi bersih, mendukung $USERNAME@imy.li, bio $USERNAME.imy.li, dan shortlink imy.li/$SLUG.',
+      en: 'Active primary production domain. Clean deliverability supporting $USERNAME@imy.li, $USERNAME.imy.li bio, and imy.li/$SLUG shortlinks.',
     },
     supportsBioSubdomain: true,
     supportsShortlinkPath: true,
@@ -160,7 +160,7 @@ export function resolveCanonicalEmail(
       domain: 'imy.li',
       canonicalEmail: `${fallbackUser}@imy.li`,
       pairedBioDomain: `${fallbackUser}.imy.li`,
-      shortlinkPrefix: 'imy.li/s/',
+      shortlinkPrefix: 'imy.li/',
       isSupportedDomain: false,
     };
   }
@@ -207,7 +207,7 @@ export function resolveCanonicalEmail(
     domain: effectiveDomain,
     canonicalEmail: `${effectiveUser}@${effectiveDomain}`,
     pairedBioDomain: `${effectiveUser}.imy.li`,
-    shortlinkPrefix: 'imy.li/s/',
+    shortlinkPrefix: 'imy.li/',
     isSupportedDomain,
   };
 }

@@ -17,8 +17,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Language } from '../data/i18n';
 import type { SsoSession } from '../hooks/useSsoSession';
 import { apiFetch } from '../utils/apiAuthClient';
+import { isLocalDevHostname } from '../utils/auth0JwtVerify';
 import { copyTextSafely } from '../utils/clipboard';
-import type { ShortlinkRecord } from '../utils/linksModel';
+import {
+  buildShortlinkDisplayUrl,
+  buildShortlinkFullUrl,
+  formatShortlinkPath,
+  resolveShortlinkPathMode,
+  type ShortlinkPathMode,
+  type ShortlinkRecord,
+} from '../utils/linksModel';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import {
   EditShortlinkModal,
@@ -135,6 +143,7 @@ export function ShortlinkStudio({
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [deletingSlug, setDeletingSlug] = useState<string | null>(null);
+  const [upgradingSlug, setUpgradingSlug] = useState<string | null>(null);
   const [reportShortlinkOpen, setReportShortlinkOpen] = useState(false);
   const [pendingDeleteItem, setPendingDeleteItem] = useState<ShortlinkRecord | null>(null);
   const [editingItem, setEditingItem] = useState<ShortlinkRecord | null>(null);
@@ -143,6 +152,7 @@ export function ShortlinkStudio({
   const [editNotice, setEditNotice] = useState<{
     text: string;
     slug: string;
+    pathMode: ShortlinkPathMode;
   } | null>(null);
   const [qrTargetRecord, setQrTargetRecord] = useState<ShortlinkRecord | null>(null);
   const [deleteNotice, setDeleteNotice] = useState<{
@@ -196,14 +206,63 @@ export function ShortlinkStudio({
     };
   }, [loadShortlinks]);
 
-  const handleCopy = (slug: string) => {
-    const shortUrl = `https://${domain}/s/${slug}`;
+  const getTestOpenHref = (record: ShortlinkRecord): string => {
+    const mode = resolveShortlinkPathMode(record.pathMode);
+    if (
+      typeof window !== 'undefined' &&
+      isLocalDevHostname(window.location.hostname)
+    ) {
+      return formatShortlinkPath(record.slug, mode);
+    }
+    return buildShortlinkFullUrl(domain, record.slug, mode);
+  };
+
+  const handleCopy = (slug: string, pathMode?: ShortlinkPathMode) => {
+    const shortUrl = buildShortlinkFullUrl(domain, slug, pathMode);
     void copyTextSafely(shortUrl);
     setCopiedSlug(slug);
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
     }
     copyTimerRef.current = window.setTimeout(() => setCopiedSlug(null), 2200);
+  };
+
+  const handleRemoveLegacyPrefix = async (item: ShortlinkRecord) => {
+    setUpgradingSlug(item.slug);
+    try {
+      const res = await apiFetch(
+        `/api/links/shortlinks/${encodeURIComponent(item.slug)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pathMode: 'root' }),
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        record?: ShortlinkRecord;
+      } | null;
+
+      if (res.ok && data?.ok && data.record) {
+        const updated = data.record;
+        setItems((prev) =>
+          prev.map((row) => (row.slug === item.slug ? updated : row))
+        );
+        if (createdRecord?.slug === item.slug) {
+          setCreatedRecord(updated);
+        }
+        setEditNotice({
+          slug: updated.slug,
+          pathMode: 'root',
+          text:
+            lang === 'id'
+              ? `Tautan diperbarui menjadi ${buildShortlinkDisplayUrl(domain, updated.slug, 'root')}.`
+              : `Link updated to ${buildShortlinkDisplayUrl(domain, updated.slug, 'root')}.`,
+        });
+      }
+    } finally {
+      setUpgradingSlug(null);
+    }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -330,15 +389,16 @@ export function ShortlinkStudio({
           setItems((prev) => prev.filter((x) => x.slug !== item.slug));
           if (createdRecord?.slug === item.slug) setCreatedRecord(null);
           const moved = Boolean(json?.movedToRecycleBin);
+          const itemDisplay = buildShortlinkDisplayUrl(domain, item.slug, item.pathMode);
           setDeleteNotice({
             movedToRecycleBin: moved,
             text: moved
               ? lang === 'id'
-                ? `Shortlink ${domain}/s/${item.slug} dihentikan dari redirect aktif & dipindahkan ke Recycle Bin (14 hari sebelum terhapus otomatis).`
-                : `Shortlink ${domain}/s/${item.slug} stopped redirecting and moved to Recycle Bin (auto-purged after 14 days).`
+                ? `Shortlink ${itemDisplay} dihentikan dari redirect aktif & dipindahkan ke Recycle Bin (14 hari sebelum terhapus otomatis).`
+                : `Shortlink ${itemDisplay} stopped redirecting and moved to Recycle Bin (auto-purged after 14 days).`
               : lang === 'id'
-                ? `Shortlink ${domain}/s/${item.slug} telah dihapus permanen dari database.`
-                : `Shortlink ${domain}/s/${item.slug} has been permanently deleted from the database.`,
+                ? `Shortlink ${itemDisplay} telah dihapus permanen dari database.`
+                : `Shortlink ${itemDisplay} has been permanently deleted from the database.`,
           });
         }
       } else {
@@ -351,12 +411,13 @@ export function ShortlinkStudio({
         writeGuestSlugs(remaining);
         setItems((prev) => prev.filter((x) => x.slug !== item.slug));
         if (createdRecord?.slug === item.slug) setCreatedRecord(null);
+        const itemDisplay = buildShortlinkDisplayUrl(domain, item.slug, item.pathMode);
         setDeleteNotice({
           movedToRecycleBin: false,
           text:
             lang === 'id'
-              ? `Shortlink ${domain}/s/${item.slug} telah dihapus permanen dari database.`
-              : `Shortlink ${domain}/s/${item.slug} has been permanently deleted from the database.`,
+              ? `Shortlink ${itemDisplay} telah dihapus permanen dari database.`
+              : `Shortlink ${itemDisplay} has been permanently deleted from the database.`,
         });
       }
     } finally {
@@ -434,20 +495,29 @@ export function ShortlinkStudio({
         setCreatedRecord(updated);
       }
 
+      const updatedPathMode = resolveShortlinkPathMode(updated.pathMode);
+      const originalPathMode = resolveShortlinkPathMode(original.pathMode);
+      const updatedDisplay = buildShortlinkDisplayUrl(domain, updated.slug, updatedPathMode);
+      const originalDisplay = buildShortlinkDisplayUrl(domain, original.slug, originalPathMode);
+      const originalPath = formatShortlinkPath(original.slug, originalPathMode);
       const slugChanged = updated.slug !== original.slug;
       const noticeText = slugChanged
         ? data.oldSlugAction === 'keep_alias'
           ? lang === 'id'
-            ? `Shortlink diperbarui ke ${domain}/s/${updated.slug}. Slug lama ${domain}/s/${original.slug} tetap aktif sebagai alias redirect.`
-            : `Shortlink updated to ${domain}/s/${updated.slug}. Previous slug ${domain}/s/${original.slug} remains active as a redirect alias.`
+            ? `Shortlink diperbarui ke ${updatedDisplay}. Slug lama ${originalDisplay} tetap aktif sebagai alias redirect.`
+            : `Shortlink updated to ${updatedDisplay}. Previous slug ${originalDisplay} remains active as a redirect alias.`
           : lang === 'id'
-            ? `Slug berhasil diubah dari /s/${original.slug} menjadi ${domain}/s/${updated.slug}. Slug lama telah dinonaktifkan di backend.`
-            : `Slug renamed from /s/${original.slug} to ${domain}/s/${updated.slug}. The previous slug has been deactivated on the backend.`
+            ? `Slug berhasil diubah dari ${originalPath} menjadi ${updatedDisplay}. Slug lama telah dinonaktifkan di backend.`
+            : `Slug renamed from ${originalPath} to ${updatedDisplay}. The previous slug has been deactivated on the backend.`
         : lang === 'id'
-          ? `Perubahan untuk ${domain}/s/${updated.slug} telah disimpan di backend.`
-          : `Changes for ${domain}/s/${updated.slug} have been saved on the backend.`;
+          ? `Perubahan untuk ${updatedDisplay} telah disimpan di backend.`
+          : `Changes for ${updatedDisplay} have been saved on the backend.`;
 
-      setEditNotice({ text: noticeText, slug: updated.slug });
+      setEditNotice({
+        text: noticeText,
+        slug: updated.slug,
+        pathMode: updatedPathMode,
+      });
       setEditingItem(null);
     } catch {
       setEditError(
@@ -482,7 +552,7 @@ export function ShortlinkStudio({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1.5">
           <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
-            <span>{domain}/s/$CODE</span>
+            <span>{domain}/$SLUG</span>
             <span aria-hidden="true"> · </span>
             <span>{lang === 'id' ? 'Pemendek URL Mandiri' : 'Standalone URL Shortener'}</span>
             {storageEngine && (
@@ -496,13 +566,13 @@ export function ShortlinkStudio({
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white font-display">
             {lang === 'id'
-              ? `Pemendek URL ${domain}/s/`
-              : `${domain}/s/ URL Shortener`}
+              ? `Pemendek URL ${domain}/`
+              : `${domain}/ URL Shortener`}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-[66ch]">
             {lang === 'id'
-              ? `Tempel URL panjang apa pun untuk langsung diubah menjadi tautan pendek ${domain}/s/kode-acak. Terpisah dari Link-in-Bio dan dapat dipakai langsung dengan atau tanpa login.`
-              : `Paste any long URL to turn it into a clean ${domain}/s/random-code redirect. Completely independent from Link-in-Bio and works with or without signing in.`}
+              ? `Tempel URL panjang apa pun untuk langsung diubah menjadi tautan pendek ${domain}/slug-anda. Terpisah dari Link-in-Bio dan dapat dipakai langsung dengan atau tanpa login.`
+              : `Paste any long URL to turn it into a clean ${domain}/your-slug redirect. Completely independent from Link-in-Bio and works with or without signing in.`}
           </p>
         </div>
 
@@ -571,7 +641,7 @@ export function ShortlinkStudio({
               </label>
               <div className="flex items-center rounded-lg border border-slate-300 dark:border-[#2A303D] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden focus-within:ring-2 focus-within:ring-blue-600">
                 <span className="px-3 py-2 text-xs font-mono text-slate-500 border-r border-slate-200 dark:border-[#232732] select-none shrink-0">
-                  {domain}/s/
+                  {domain}/
                 </span>
                 <input
                   id="shortlink-custom-slug"
@@ -643,7 +713,7 @@ export function ShortlinkStudio({
                 )}
               </div>
               <div className="font-mono text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                https://{domain}/s/{createdRecord.slug}
+                {buildShortlinkFullUrl(domain, createdRecord.slug, createdRecord.pathMode)}
               </div>
               <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 → {createdRecord.targetUrl}
@@ -653,7 +723,7 @@ export function ShortlinkStudio({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => handleCopy(createdRecord.slug)}
+                onClick={() => handleCopy(createdRecord.slug, createdRecord.pathMode)}
                 className="min-h-[38px] px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 {copiedSlug === createdRecord.slug ? (
@@ -693,7 +763,7 @@ export function ShortlinkStudio({
               )}
 
               <a
-                href={`/s/${createdRecord.slug}`}
+                href={getTestOpenHref(createdRecord)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="min-h-[38px] px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-100 bg-white dark:bg-[#181C25] border border-slate-200 dark:border-[#2A303E] hover:bg-slate-100 dark:hover:bg-[#222836] rounded-lg inline-flex items-center gap-1.5 transition-colors"
@@ -739,7 +809,7 @@ export function ShortlinkStudio({
             <div className="flex items-center gap-3 shrink-0">
               <button
                 type="button"
-                onClick={() => handleCopy(editNotice.slug)}
+                onClick={() => handleCopy(editNotice.slug, editNotice.pathMode)}
                 className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
               >
                 {copiedSlug === editNotice.slug
@@ -854,8 +924,8 @@ export function ShortlinkStudio({
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
               {lang === 'id'
-                ? `Tempel URL panjang pada kolom di atas lalu klik "Singkatkan URL" untuk membuat tautan ${domain}/s/kode-acak pertama Anda.`
-                : `Paste a long URL above and click "Shorten URL" to create your first ${domain}/s/code link.`}
+                ? `Tempel URL panjang pada kolom di atas lalu klik "Singkatkan URL" untuk membuat tautan ${domain}/slug-anda pertama Anda.`
+                : `Paste a long URL above and click "Shorten URL" to create your first ${domain}/your-slug link.`}
             </p>
           </div>
         ) : (
@@ -876,14 +946,17 @@ export function ShortlinkStudio({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-[#232732]">
-                {filteredItems.map((item) => (
+                {filteredItems.map((item) => {
+                  const rowPathMode = resolveShortlinkPathMode(item.pathMode);
+                  const rowDisplay = buildShortlinkDisplayUrl(domain, item.slug, rowPathMode);
+                  return (
                   <tr
                     key={item.slug}
                     className="hover:bg-slate-50/80 dark:hover:bg-[#171B24] transition-colors"
                   >
                     <td className="py-3 px-5 whitespace-nowrap">
                       <div className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-                        {domain}/s/{item.slug}
+                        {rowDisplay}
                       </div>
                       {item.title && (
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[200px]">
@@ -913,9 +986,28 @@ export function ShortlinkStudio({
                     </td>
                     <td className="py-3 px-5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        {session.isAuthenticated && rowPathMode === 'legacy_s' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveLegacyPrefix(item)}
+                            disabled={upgradingSlug === item.slug}
+                            title={
+                              lang === 'id'
+                                ? `Ubah ke ${domain}/${item.slug}`
+                                : `Switch to ${domain}/${item.slug}`
+                            }
+                            className="px-2 py-1.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-950/70 border border-blue-200/80 dark:border-blue-900/60 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {upgradingSlug === item.slug
+                              ? '...'
+                              : lang === 'id'
+                                ? 'Hapus /s/'
+                                : 'Remove /s/'}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleCopy(item.slug)}
+                          onClick={() => handleCopy(item.slug, rowPathMode)}
                           className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-[#1C212C] dark:hover:bg-[#252C3B] rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
                           {copiedSlug === item.slug ? (
@@ -937,7 +1029,7 @@ export function ShortlinkStudio({
                               setEditError(null);
                               setEditingItem(item);
                             }}
-                            aria-label={`Edit ${domain}/s/${item.slug}`}
+                            aria-label={`Edit ${rowDisplay}`}
                             title={
                               lang === 'id'
                                 ? 'Edit Slug, URL Tujuan & Label'
@@ -951,17 +1043,17 @@ export function ShortlinkStudio({
                         <button
                           type="button"
                           onClick={() => setQrTargetRecord(item)}
-                          aria-label={`QR Code ${domain}/s/${item.slug}`}
+                          aria-label={`QR Code ${rowDisplay}`}
                           title={lang === 'id' ? 'Tampilkan & Unduh QR Code' : 'Show & Download QR Code'}
                           className="p-1.5 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 rounded-md hover:bg-slate-100 dark:hover:bg-[#1C212C] transition-colors cursor-pointer"
                         >
                           <QrCode className="w-3.5 h-3.5" />
                         </button>
                         <a
-                          href={`/s/${item.slug}`}
+                          href={getTestOpenHref(item)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          aria-label={`Open ${domain}/s/${item.slug}`}
+                          aria-label={`Open ${rowDisplay}`}
                           className="p-1.5 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 rounded-md hover:bg-slate-100 dark:hover:bg-[#1C212C] transition-colors"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
@@ -978,7 +1070,8 @@ export function ShortlinkStudio({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -989,8 +1082,8 @@ export function ShortlinkStudio({
       <div className="pt-2 border-t border-slate-200 dark:border-[#1E2330] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
         <span>
           {lang === 'id'
-            ? `Menemukan tautan ${domain}/s/ yang mengarah ke phishing, spam, atau penipuan?`
-            : `Found a ${domain}/s/ link leading to phishing, spam, or a scam?`}
+            ? `Menemukan tautan ${domain}/ yang mengarah ke phishing, spam, atau penipuan?`
+            : `Found a ${domain}/ link leading to phishing, spam, or a scam?`}
         </span>
         <button
           type="button"
@@ -1029,24 +1122,24 @@ export function ShortlinkStudio({
         title={
           pendingDeleteItem
             ? lang === 'id'
-              ? `Hapus shortlink ${domain}/s/${pendingDeleteItem.slug}?`
-              : `Delete shortlink ${domain}/s/${pendingDeleteItem.slug}?`
+              ? `Hapus shortlink ${buildShortlinkDisplayUrl(domain, pendingDeleteItem.slug, pendingDeleteItem.pathMode)}?`
+              : `Delete shortlink ${buildShortlinkDisplayUrl(domain, pendingDeleteItem.slug, pendingDeleteItem.pathMode)}?`
             : ''
         }
         description={
           pendingDeleteItem
             ? session.isAuthenticated
               ? lang === 'id'
-                ? `Tautan ${domain}/s/${pendingDeleteItem.slug} akan langsung dihapus dari rute redirect aktif sehingga tidak dapat diakses lagi. Anda dapat memindahkannya ke Recycle Bin (14 hari sebelum terhapus otomatis dari database) atau langsung menghapusnya permanen sekarang.`
-                : `Shortlink ${domain}/s/${pendingDeleteItem.slug} will immediately be removed from live edge redirects. You can move it to the Recycle Bin (auto-purged from the database after 14 days) or permanently delete it right now.`
+                ? `Tautan ${buildShortlinkDisplayUrl(domain, pendingDeleteItem.slug, pendingDeleteItem.pathMode)} akan langsung dihapus dari rute redirect aktif sehingga tidak dapat diakses lagi. Anda dapat memindahkannya ke Recycle Bin (14 hari sebelum terhapus otomatis dari database) atau langsung menghapusnya permanen sekarang.`
+                : `Shortlink ${buildShortlinkDisplayUrl(domain, pendingDeleteItem.slug, pendingDeleteItem.pathMode)} will immediately be removed from live edge redirects. You can move it to the Recycle Bin (auto-purged from the database after 14 days) or permanently delete it right now.`
               : lang === 'id'
-                ? `Tautan ${domain}/s/${pendingDeleteItem.slug} akan langsung dihapus secara permanen dari database Cloudflare dan berhenti dialihkan seketika.`
-                : `Shortlink ${domain}/s/${pendingDeleteItem.slug} will be permanently erased from the Cloudflare database and stop redirecting immediately.`
+                ? `Tautan ${buildShortlinkDisplayUrl(domain, pendingDeleteItem.slug, pendingDeleteItem.pathMode)} akan langsung dihapus secara permanen dari database Cloudflare dan berhenti dialihkan seketika.`
+                : `Shortlink ${buildShortlinkDisplayUrl(domain, pendingDeleteItem.slug, pendingDeleteItem.pathMode)} will be permanently erased from the Cloudflare database and stop redirecting immediately.`
             : ''
         }
         details={
           pendingDeleteItem
-            ? `${domain}/s/${pendingDeleteItem.slug} → ${pendingDeleteItem.targetUrl}`
+            ? `${buildShortlinkDisplayUrl(domain, pendingDeleteItem.slug, pendingDeleteItem.pathMode)} → ${pendingDeleteItem.targetUrl}`
             : undefined
         }
         confirmLabel={
@@ -1090,11 +1183,16 @@ export function ShortlinkStudio({
         lang={lang}
         title={
           qrTargetRecord
-            ? qrTargetRecord.title || `${domain}/s/${qrTargetRecord.slug}`
+            ? qrTargetRecord.title ||
+              buildShortlinkDisplayUrl(domain, qrTargetRecord.slug, qrTargetRecord.pathMode)
             : ''
         }
         subtitle={qrTargetRecord ? qrTargetRecord.targetUrl : undefined}
-        url={qrTargetRecord ? `https://${domain}/s/${qrTargetRecord.slug}` : ''}
+        url={
+          qrTargetRecord
+            ? buildShortlinkFullUrl(domain, qrTargetRecord.slug, qrTargetRecord.pathMode)
+            : ''
+        }
         filenameBase={qrTargetRecord ? `shortlink-${qrTargetRecord.slug}` : 'shortlink-qr'}
         design={
           qrTargetRecord
@@ -1104,7 +1202,11 @@ export function ShortlinkStudio({
                 dotStyle: 'rounded',
                 cornerStyle: 'rounded',
                 frameStyle: 'bottom_bar',
-                frameText: `${domain}/s/${qrTargetRecord.slug}`.slice(0, 42),
+                frameText: buildShortlinkDisplayUrl(
+                  domain,
+                  qrTargetRecord.slug,
+                  qrTargetRecord.pathMode
+                ).slice(0, 42),
                 frameColor: '#1D4ED8',
                 frameTextColor: '#FFFFFF',
                 centerLogoMode: 'none',

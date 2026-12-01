@@ -31,11 +31,16 @@ import {
   MAIL_ATTACHMENT_MAX_TOTAL_BYTES,
   MAIL_ATTACHMENT_TTL_MS,
   RECYCLE_BIN_RETENTION_MS,
+  buildShortlinkDisplayUrl,
+  buildShortlinkFullUrl,
+  buildShortlinkNotFoundHtml,
   detectRawImageMime,
   detectValidatedAvatarMime,
+  extractRootShortlinkSlug,
   generateShortlinkCode,
   isValidBioThemeId,
   isValidButtonStyle,
+  resolveShortlinkPathMode,
   sanitizeBioAvatarUrl,
   sanitizeBioIndexingMode,
   sanitizeBioWorkspaceInput,
@@ -47,6 +52,7 @@ import {
   type BioWorkspaceData,
   type RecycleBinItemType,
   type RecycleBinRecord,
+  type ShortlinkPathMode,
   type ShortlinkRecord,
 } from './src/utils/linksModel.ts';
 import { checkReservedUsername } from './src/utils/reservedUsernames.ts';
@@ -1359,13 +1365,14 @@ async function startServer() {
       clicks: 0,
       createdAt: new Date().toISOString(),
       lastClickedAt: null,
+      pathMode: 'root',
     };
     localShortlinks.set(finalSlug, record);
     res.status(201).json({
       ok: true,
       storageEngine: 'local-dev-memory',
       antiBotMode: antiBot.mode,
-      shortUrl: `https://imy.li/s/${record.slug}`,
+      shortUrl: buildShortlinkFullUrl('imy.li', record.slug, 'root'),
       record,
     });
   });
@@ -1441,6 +1448,12 @@ async function startServer() {
     const oldSlugAction: 'disable' | 'keep_alias' =
       req.body?.oldSlugAction === 'keep_alias' ? 'keep_alias' : 'disable';
     const slugChanged = finalSlug !== oldSlug;
+    const requestedPathMode: ShortlinkPathMode | undefined =
+      req.body?.pathMode === 'root' || req.body?.pathMode === 'legacy_s'
+        ? req.body.pathMode
+        : undefined;
+    const resolvedPathMode: ShortlinkPathMode =
+      requestedPathMode ?? (slugChanged ? 'root' : resolveShortlinkPathMode(existing.pathMode, 'root'));
 
     const updatedRecord: ShortlinkRecord = {
       slug: finalSlug,
@@ -1451,6 +1464,7 @@ async function startServer() {
       clicks: existing.clicks,
       createdAt: existing.createdAt,
       lastClickedAt: existing.lastClickedAt,
+      pathMode: resolvedPathMode,
     };
 
     let aliasRecord: ShortlinkRecord | null = null;
@@ -1460,7 +1474,7 @@ async function startServer() {
           slug: oldSlug,
           ownerUser: existing.ownerUser,
           title: stripHeaderInjection(
-            `Alias → /s/${finalSlug}${nextTitle ? ` (${nextTitle})` : ''}`,
+            `Alias → /${finalSlug}${nextTitle ? ` (${nextTitle})` : ''}`,
             120
           ),
           targetUrl: safeTarget,
@@ -1468,6 +1482,7 @@ async function startServer() {
           clicks: 0,
           createdAt: existing.createdAt,
           lastClickedAt: null,
+          pathMode: resolveShortlinkPathMode(existing.pathMode, 'root'),
         };
         localShortlinks.set(oldSlug, aliasRecord);
       } else {
@@ -1481,7 +1496,7 @@ async function startServer() {
       storageEngine: 'local-dev-memory',
       previousSlug: oldSlug,
       oldSlugAction: slugChanged ? oldSlugAction : 'disable',
-      shortUrl: `https://imy.li/s/${updatedRecord.slug}`,
+      shortUrl: buildShortlinkFullUrl('imy.li', updatedRecord.slug, updatedRecord.pathMode),
       record: updatedRecord,
       aliasRecord,
     });
@@ -1516,7 +1531,7 @@ async function startServer() {
         id: generateSecureId('rb'),
         ownerUser,
         itemType: 'shortlink',
-        label: `imy.li/s/${existing.slug}`,
+        label: buildShortlinkDisplayUrl('imy.li', existing.slug, existing.pathMode),
         summary: existing.title || existing.targetUrl,
         payload: existing as unknown as Record<string, unknown>,
         deletedAt: now.toISOString(),
@@ -2403,7 +2418,7 @@ async function startServer() {
 
     const defaultNote =
       req.body?.action === 'disable_shortlink' && !req.body?.adminNote
-        ? `Shortlink imy.li/s/${existing.targetValue} dinonaktifkan oleh Admin.`
+        ? `Shortlink imy.li/${existing.targetValue} dinonaktifkan oleh Admin.`
         : req.body?.adminNote;
 
     const updated: AbuseReportRecord = {
@@ -2420,14 +2435,57 @@ async function startServer() {
     res.json({ ok: true, report: updated, shortlinkDisabled });
   });
 
-  app.get('/s/:slug', (req, res, next) => {
-    const slug = sanitizeSlug(String(req.params.slug || ''));
+  const sendLocalShortlinkNotFound = (res: express.Response, displayPath: string) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.status(404).send(buildShortlinkNotFoundHtml(displayPath, 'imy.li'));
+  };
+
+  app.get('/s/:slug', (req, res) => {
+    const rawSlug = String(req.params.slug || '');
+    const slug = sanitizeSlug(rawSlug);
     const record = localShortlinks.get(slug);
     if (record) {
-      record.clicks += 1;
-      record.lastClickedAt = new Date().toISOString();
-      res.setHeader('Cache-Control', 'no-store, max-age=0');
-      res.redirect(302, record.targetUrl);
+      const safeTarget = sanitizeExternalUrl(record.targetUrl, {
+        allowMailto: false,
+        blockPrivateHosts: true,
+      });
+      if (safeTarget) {
+        record.clicks += 1;
+        record.lastClickedAt = new Date().toISOString();
+        res.setHeader('Cache-Control', 'no-store, max-age=0');
+        res.redirect(302, safeTarget);
+        return;
+      }
+    }
+    sendLocalShortlinkNotFound(res, `s/${rawSlug}`);
+  });
+
+  app.get('/:slug', (req, res, next) => {
+    const candidate = extractRootShortlinkSlug(req.path);
+    if (!candidate) {
+      next();
+      return;
+    }
+    const slug = sanitizeSlug(candidate);
+    const record = slug ? localShortlinks.get(slug) : undefined;
+    if (record) {
+      const safeTarget = sanitizeExternalUrl(record.targetUrl, {
+        allowMailto: false,
+        blockPrivateHosts: true,
+      });
+      if (safeTarget) {
+        record.clicks += 1;
+        record.lastClickedAt = new Date().toISOString();
+        res.setHeader('Cache-Control', 'no-store, max-age=0');
+        res.redirect(302, safeTarget);
+        return;
+      }
+    }
+    const host = String(req.hostname || '').toLowerCase();
+    if (host === 'imy.li' || host === 'www.imy.li') {
+      sendLocalShortlinkNotFound(res, candidate);
       return;
     }
     next();

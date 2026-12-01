@@ -1,5 +1,5 @@
 import { sanitizeHandle } from './mailIdentity.ts';
-import { isValidEmailAddress, sanitizeExternalUrl, sanitizeSlug } from './mailSecurity.ts';
+import { escapeHtml, isValidEmailAddress, sanitizeExternalUrl, sanitizeSlug } from './mailSecurity.ts';
 
 export type SocialPlatformId =
   | 'instagram'
@@ -487,6 +487,8 @@ export const RECYCLE_BIN_RETENTION_DAYS = 14;
 export const RECYCLE_BIN_TTL_SECONDS = RECYCLE_BIN_RETENTION_DAYS * 24 * 60 * 60;
 export const RECYCLE_BIN_RETENTION_MS = RECYCLE_BIN_TTL_SECONDS * 1000;
 
+export type ShortlinkPathMode = 'root' | 'legacy_s';
+
 export interface ShortlinkRecord {
   slug: string;
   ownerUser: string | null;
@@ -496,6 +498,39 @@ export interface ShortlinkRecord {
   clicks: number;
   createdAt: string;
   lastClickedAt: string | null;
+  /** 'root' -> imy.li/$slug (standard); 'legacy_s' -> imy.li/s/$slug (pre-existing legacy links) */
+  pathMode?: ShortlinkPathMode;
+}
+
+export function resolveShortlinkPathMode(
+  raw: unknown,
+  defaultMode: ShortlinkPathMode = 'root'
+): ShortlinkPathMode {
+  if (raw === 'root' || raw === 'legacy_s') return raw;
+  return defaultMode;
+}
+
+export function formatShortlinkPath(
+  slug: string,
+  pathMode?: ShortlinkPathMode
+): string {
+  return pathMode === 'legacy_s' ? `/s/${slug}` : `/${slug}`;
+}
+
+export function buildShortlinkDisplayUrl(
+  domain: string,
+  slug: string,
+  pathMode?: ShortlinkPathMode
+): string {
+  return `${domain}${formatShortlinkPath(slug, pathMode)}`;
+}
+
+export function buildShortlinkFullUrl(
+  domain: string,
+  slug: string,
+  pathMode?: ShortlinkPathMode
+): string {
+  return `https://${buildShortlinkDisplayUrl(domain, slug, pathMode)}`;
 }
 
 export const RESERVED_PAGE_SLUGS = new Set([
@@ -514,14 +549,205 @@ export const RESERVED_PAGE_SLUGS = new Set([
   'legal',
   'changelog',
   'releases',
+  'health',
+  'status',
+  'report',
+  'abuse',
+  'cdn-cgi',
+  'index',
+  'www',
+  'sw',
   'sw.js',
+  'favicon',
+  'favicon.ico',
   'favicon.svg',
+  'robots',
   'robots.txt',
+  'sitemap',
   'sitemap.xml',
+  'llms',
   'llms.txt',
   'llms-full.txt',
+  'manifest',
   'manifest.webmanifest',
+  'manifest.json',
+  'apple-touch-icon.png',
+  'og-banner.jpg',
+  '.well-known',
 ]);
+
+/**
+ * Extracts a candidate root-level shortlink slug from a pathname (e.g. `/formulir` -> `formulir`).
+ * Returns `null` for root `/`, multi-segment paths, static files with dots, or reserved system routes.
+ */
+export function extractRootShortlinkSlug(pathname: string): string | null {
+  if (!pathname || pathname === '/') return null;
+  const trimmed = pathname.replace(/\/+$/, '');
+  if (!trimmed || !trimmed.startsWith('/')) return null;
+  const segment = trimmed.slice(1);
+  if (!segment || segment.includes('/') || segment.includes('.')) return null;
+  const lower = segment.toLowerCase();
+  if (RESERVED_PAGE_SLUGS.has(lower)) return null;
+  return segment;
+}
+
+/**
+ * Renders a fast, self-contained HTTP 404 page for missing or deleted imy.li shortlinks.
+ * Strictly escapes user-controlled path input to prevent XSS.
+ */
+export function buildShortlinkNotFoundHtml(
+  requestedPath: string,
+  domain = 'imy.li'
+): string {
+  const safeDomain = escapeHtml(domain.replace(/[^a-z0-9.-]/gi, '') || 'imy.li');
+  const cleanPath = requestedPath.replace(/^\/+/, '').slice(0, 80);
+  const safeDisplayUrl = `${safeDomain}/${escapeHtml(cleanPath)}`;
+
+  return `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="color-scheme" content="light dark" />
+  <title>404 — Shortlink Tidak Ditemukan | ${safeDomain}</title>
+  <style>
+    :root {
+      --bg: #FAFAFA;
+      --surface: #FFFFFF;
+      --border: #E2E8F0;
+      --text: #0F172A;
+      --muted: #64748B;
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --surface-subtle: #F8FAFC;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0B0D11;
+        --surface: #13161C;
+        --border: #232732;
+        --text: #F8FAFC;
+        --muted: #94A3B8;
+        --accent: #3B82F6;
+        --accent-hover: #2563EB;
+        --surface-subtle: #0F1218;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    main {
+      width: 100%;
+      max-width: 480px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px;
+    }
+    .code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    h1 {
+      font-size: 22px;
+      line-height: 1.3;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 10px;
+    }
+    .path-box {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin: 16px 0;
+      word-break: break-all;
+    }
+    p {
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--muted);
+      margin-bottom: 24px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 42px;
+      padding: 10px 18px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: background-color 150ms ease, border-color 150ms ease;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #FFFFFF;
+    }
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+    .btn-secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-secondary:hover {
+      background: var(--surface-subtle);
+    }
+    footer {
+      margin-top: 24px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="code">HTTP 404 · ${safeDomain}</div>
+    <h1>Shortlink tidak ditemukan</h1>
+    <div class="path-box">${safeDisplayUrl}</div>
+    <p>Tautan pendek yang Anda buka belum terdaftar, mungkin salah ketik, atau sudah dihapus oleh pemiliknya.</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="https://${safeDomain}/">Buat Shortlink Baru</a>
+      <a class="btn btn-secondary" href="https://links.vz.gay/">Buka VZ Links</a>
+    </div>
+    <footer>
+      <span>VZ Links</span>
+      <span>${safeDomain}</span>
+    </footer>
+  </main>
+</body>
+</html>`;
+}
 
 export function isValidBioThemeId(val: unknown): val is BioThemeId {
   return typeof val === 'string' && val in BIO_THEMES;

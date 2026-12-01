@@ -477,13 +477,13 @@ export function MailLandingGate({
           </div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
             {lang === 'id'
-              ? `Terintegrasi ${user}.${domain} & ${domain}/s/`
-              : `Paired with ${user}.${domain} & ${domain}/s/`}
+              ? `Terintegrasi ${user}.${domain} & ${domain}/`
+              : `Paired with ${user}.${domain} & ${domain}/`}
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             {lang === 'id'
-              ? `Satu deployment Cloudflare Worker melayani mail.vz.gay, links.vz.gay, halaman bio statis ${user}.${domain}, serta shortlink ${domain}/s/$URL.`
-              : `A single 2-in-1 Cloudflare Worker serves mail.vz.gay, links.vz.gay, static ${user}.${domain} bio pages, and ${domain}/s/$URL shortlinks.`}
+              ? `Satu deployment Cloudflare Worker melayani mail.vz.gay, links.vz.gay, halaman bio statis ${user}.${domain}, serta shortlink ${domain}/$SLUG.`
+              : `A single 2-in-1 Cloudflare Worker serves mail.vz.gay, links.vz.gay, static ${user}.${domain} bio pages, and ${domain}/$SLUG shortlinks.`}
           </p>
         </div>
       </section>
@@ -568,7 +568,7 @@ export function MailLandingGate({
                   VZ Links (links.vz.gay)
                 </td>
                 <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">
-                  {user}.{domain} & {domain}/s/$URL
+                  {user}.{domain} & {domain}/$SLUG
                 </td>
                 <td className="py-2.5 px-4">
                   {session.linksActivated ? (

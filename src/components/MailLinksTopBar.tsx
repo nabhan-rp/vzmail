@@ -140,7 +140,7 @@ export function MailLinksTopBar({
     },
     {
       id: 'shortlinks',
-      label: `${domain}/s/`,
+      label: `${domain}/`,
       subtitle:
         lang === 'id'
           ? 'Pemendek URL Mandiri'

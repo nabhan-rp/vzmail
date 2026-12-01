@@ -61,12 +61,17 @@ import {
   MAIL_ATTACHMENT_TTL_MS,
   RECYCLE_BIN_RETENTION_MS,
   RECYCLE_BIN_TTL_SECONDS,
+  buildShortlinkDisplayUrl,
+  buildShortlinkFullUrl,
+  buildShortlinkNotFoundHtml,
   detectRawImageMime,
   detectValidatedAvatarMime,
+  extractRootShortlinkSlug,
   generateShortlinkCode,
   getDefaultQrDesignForTheme,
   isValidBioThemeId,
   isValidButtonStyle,
+  resolveShortlinkPathMode,
   sanitizeBioAvatarUrl,
   sanitizeBioIndexingMode,
   sanitizeBioQrDesign,
@@ -82,6 +87,7 @@ import {
   type BioWorkspaceData,
   type RecycleBinItemType,
   type RecycleBinRecord,
+  type ShortlinkPathMode,
   type ShortlinkRecord,
 } from '../src/utils/linksModel.ts';
 import { checkReservedUsername } from '../src/utils/reservedUsernames.ts';
@@ -1207,7 +1213,8 @@ const D1_BOOTSTRAP_STATEMENTS: readonly string[] = [
     is_custom_slug INTEGER NOT NULL DEFAULT 0,
     clicks INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    last_clicked_at TEXT
+    last_clicked_at TEXT,
+    path_mode TEXT NOT NULL DEFAULT 'root'
   )`,
   `CREATE TABLE IF NOT EXISTS links_recycle_bin (
     id TEXT PRIMARY KEY,
@@ -1274,12 +1281,14 @@ async function ensureLinksD1Schema(env: WorkerEnv): Promise<boolean> {
         await db.batch(D1_BOOTSTRAP_STATEMENTS.map((sql) => db.prepare(sql)));
 
         // Safe incremental column checks for pre-existing D1 databases created before newer columns
-        const [profileColsRes, pageColsRes] = await Promise.all([
+        const [profileColsRes, pageColsRes, shortlinkColsRes] = await Promise.all([
           db.prepare('PRAGMA table_info(bio_profiles)').all<{ name: string }>(),
           db.prepare('PRAGMA table_info(bio_pages)').all<{ name: string }>(),
+          db.prepare('PRAGMA table_info(shortlinks)').all<{ name: string }>(),
         ]);
         const profileCols = new Set((profileColsRes.results || []).map((c) => c.name));
         const pageCols = new Set((pageColsRes.results || []).map((c) => c.name));
+        const shortlinkCols = new Set((shortlinkColsRes.results || []).map((c) => c.name));
 
         const alterStmts: D1PreparedStatement[] = [];
         if (!profileCols.has('indexing_mode')) {
@@ -1305,6 +1314,11 @@ async function ensureLinksD1Schema(env: WorkerEnv): Promise<boolean> {
         if (!pageCols.has('qr_design_json')) {
           alterStmts.push(
             db.prepare("ALTER TABLE bio_pages ADD COLUMN qr_design_json TEXT NOT NULL DEFAULT ''")
+          );
+        }
+        if (!shortlinkCols.has('path_mode')) {
+          alterStmts.push(
+            db.prepare("ALTER TABLE shortlinks ADD COLUMN path_mode TEXT NOT NULL DEFAULT 'legacy_s'")
           );
         }
         if (alterStmts.length > 0) {
@@ -1353,6 +1367,7 @@ function parseKvShortlinkRecord(slug: string, raw: string | null): ShortlinkReco
         clicks: Math.max(0, Number(parsed.clicks) || 0),
         createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
         lastClickedAt: typeof parsed.lastClickedAt === 'string' ? parsed.lastClickedAt : null,
+        pathMode: resolveShortlinkPathMode(parsed.pathMode, 'legacy_s'),
       };
     } catch {
       return null;
@@ -1373,6 +1388,7 @@ function parseKvShortlinkRecord(slug: string, raw: string | null): ShortlinkReco
     clicks: 0,
     createdAt: new Date().toISOString(),
     lastClickedAt: null,
+    pathMode: 'legacy_s',
   };
 }
 
@@ -1380,7 +1396,7 @@ async function getShortlinkRecord(env: WorkerEnv, slug: string): Promise<Shortli
   if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
     try {
       const row = await env.LINKS_DB.prepare(
-        'SELECT slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at FROM shortlinks WHERE slug = ? LIMIT 1'
+        'SELECT slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at, path_mode FROM shortlinks WHERE slug = ? LIMIT 1'
       )
         .bind(slug)
         .first<{
@@ -1392,6 +1408,7 @@ async function getShortlinkRecord(env: WorkerEnv, slug: string): Promise<Shortli
           clicks: number;
           created_at: string;
           last_clicked_at: string | null;
+          path_mode?: string | null;
         }>();
       if (row) {
         return {
@@ -1403,6 +1420,7 @@ async function getShortlinkRecord(env: WorkerEnv, slug: string): Promise<Shortli
           clicks: Math.max(0, Number(row.clicks) || 0),
           createdAt: row.created_at,
           lastClickedAt: row.last_clicked_at || null,
+          pathMode: resolveShortlinkPathMode(row.path_mode, 'legacy_s'),
         };
       }
     } catch (err) {
@@ -1422,7 +1440,7 @@ async function listShortlinksByOwner(env: WorkerEnv, ownerUser: string): Promise
   if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
     try {
       const res = await env.LINKS_DB.prepare(
-        'SELECT slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at FROM shortlinks WHERE owner_user = ? ORDER BY created_at DESC LIMIT 200'
+        'SELECT slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at, path_mode FROM shortlinks WHERE owner_user = ? ORDER BY created_at DESC LIMIT 200'
       )
         .bind(ownerUser)
         .all<{
@@ -1434,6 +1452,7 @@ async function listShortlinksByOwner(env: WorkerEnv, ownerUser: string): Promise
           clicks: number;
           created_at: string;
           last_clicked_at: string | null;
+          path_mode?: string | null;
         }>();
       for (const row of res.results || []) {
         merged.set(row.slug, {
@@ -1445,6 +1464,7 @@ async function listShortlinksByOwner(env: WorkerEnv, ownerUser: string): Promise
           clicks: Math.max(0, Number(row.clicks) || 0),
           createdAt: row.created_at,
           lastClickedAt: row.last_clicked_at || null,
+          pathMode: resolveShortlinkPathMode(row.path_mode, 'legacy_s'),
         });
       }
     } catch (err) {
@@ -1478,37 +1498,40 @@ async function listShortlinksByOwner(env: WorkerEnv, ownerUser: string): Promise
 }
 
 async function saveShortlinkRecord(env: WorkerEnv, record: ShortlinkRecord): Promise<void> {
+  const effectivePathMode: ShortlinkPathMode = resolveShortlinkPathMode(record.pathMode, 'root');
+  const normalizedRecord: ShortlinkRecord = { ...record, pathMode: effectivePathMode };
   if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
     try {
       await env.LINKS_DB.prepare(
-        'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at, path_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
         .bind(
-          record.slug,
-          record.ownerUser,
-          record.title,
-          record.targetUrl,
-          record.isCustomSlug ? 1 : 0,
-          record.clicks,
-          record.createdAt,
-          record.lastClickedAt
+          normalizedRecord.slug,
+          normalizedRecord.ownerUser,
+          normalizedRecord.title,
+          normalizedRecord.targetUrl,
+          normalizedRecord.isCustomSlug ? 1 : 0,
+          normalizedRecord.clicks,
+          normalizedRecord.createdAt,
+          normalizedRecord.lastClickedAt,
+          effectivePathMode
         )
         .run();
       return;
     } catch (err) {
-      logError('d1_save_shortlink_failed', err, { slug: record.slug });
+      logError('d1_save_shortlink_failed', err, { slug: normalizedRecord.slug });
       if (!env.LINKS_KV) throw err;
     }
   }
   if (env.LINKS_KV) {
-    await env.LINKS_KV.put(`short:${record.slug}`, JSON.stringify(record));
-    if (record.ownerUser) {
-      const existing = await env.LINKS_KV.get<string[]>(`short_idx:${record.ownerUser}`, 'json');
-      const next = [record.slug, ...(Array.isArray(existing) ? existing.filter((s) => s !== record.slug) : [])].slice(
-        0,
-        200
-      );
-      await env.LINKS_KV.put(`short_idx:${record.ownerUser}`, JSON.stringify(next));
+    await env.LINKS_KV.put(`short:${normalizedRecord.slug}`, JSON.stringify(normalizedRecord));
+    if (normalizedRecord.ownerUser) {
+      const existing = await env.LINKS_KV.get<string[]>(`short_idx:${normalizedRecord.ownerUser}`, 'json');
+      const next = [
+        normalizedRecord.slug,
+        ...(Array.isArray(existing) ? existing.filter((s) => s !== normalizedRecord.slug) : []),
+      ].slice(0, 200);
+      await env.LINKS_KV.put(`short_idx:${normalizedRecord.ownerUser}`, JSON.stringify(next));
     }
   }
 }
@@ -1519,12 +1542,15 @@ async function updateShortlinkRecord(
   nextSlug: string,
   nextTargetUrl: string,
   nextTitle: string,
-  oldSlugAction: 'disable' | 'keep_alias'
+  oldSlugAction: 'disable' | 'keep_alias',
+  nextPathMode?: ShortlinkPathMode
 ): Promise<
   | { ok: true; record: ShortlinkRecord; aliasRecord: ShortlinkRecord | null }
   | { ok: false; conflict: boolean }
 > {
   const slugChanged = nextSlug !== existing.slug;
+  const resolvedPathMode: ShortlinkPathMode =
+    nextPathMode ?? (slugChanged ? 'root' : resolveShortlinkPathMode(existing.pathMode, 'root'));
   const updatedRecord: ShortlinkRecord = {
     slug: nextSlug,
     ownerUser: existing.ownerUser,
@@ -1534,6 +1560,7 @@ async function updateShortlinkRecord(
     clicks: existing.clicks,
     createdAt: existing.createdAt,
     lastClickedAt: existing.lastClickedAt,
+    pathMode: resolvedPathMode,
   };
 
   const aliasRecord: ShortlinkRecord | null =
@@ -1542,7 +1569,7 @@ async function updateShortlinkRecord(
           slug: existing.slug,
           ownerUser: existing.ownerUser,
           title: stripHeaderInjection(
-            `Alias → /s/${nextSlug}${nextTitle ? ` (${nextTitle})` : ''}`,
+            `Alias → /${nextSlug}${nextTitle ? ` (${nextTitle})` : ''}`,
             120
           ),
           targetUrl: nextTargetUrl,
@@ -1550,6 +1577,7 @@ async function updateShortlinkRecord(
           clicks: 0,
           createdAt: existing.createdAt,
           lastClickedAt: null,
+          pathMode: resolveShortlinkPathMode(existing.pathMode, 'root'),
         }
       : null;
 
@@ -1558,7 +1586,7 @@ async function updateShortlinkRecord(
     try {
       if (!slugChanged) {
         await env.LINKS_DB.prepare(
-          'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slug) DO UPDATE SET title = excluded.title, target_url = excluded.target_url'
+          'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at, path_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(slug) DO UPDATE SET title = excluded.title, target_url = excluded.target_url, path_mode = excluded.path_mode'
         )
           .bind(
             updatedRecord.slug,
@@ -1568,13 +1596,14 @@ async function updateShortlinkRecord(
             updatedRecord.isCustomSlug ? 1 : 0,
             updatedRecord.clicks,
             updatedRecord.createdAt,
-            updatedRecord.lastClickedAt
+            updatedRecord.lastClickedAt,
+            resolvedPathMode
           )
           .run();
       } else if (aliasRecord) {
         await env.LINKS_DB.batch([
           env.LINKS_DB.prepare(
-            'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at, path_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
           ).bind(
             updatedRecord.slug,
             updatedRecord.ownerUser,
@@ -1583,23 +1612,25 @@ async function updateShortlinkRecord(
             1,
             updatedRecord.clicks,
             updatedRecord.createdAt,
-            updatedRecord.lastClickedAt
+            updatedRecord.lastClickedAt,
+            resolvedPathMode
           ),
           env.LINKS_DB.prepare(
-            'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at) VALUES (?, ?, ?, ?, ?, 0, ?, NULL) ON CONFLICT(slug) DO UPDATE SET title = excluded.title, target_url = excluded.target_url, clicks = 0, last_clicked_at = NULL'
+            'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at, path_mode) VALUES (?, ?, ?, ?, ?, 0, ?, NULL, ?) ON CONFLICT(slug) DO UPDATE SET title = excluded.title, target_url = excluded.target_url, clicks = 0, last_clicked_at = NULL, path_mode = excluded.path_mode'
           ).bind(
             aliasRecord.slug,
             aliasRecord.ownerUser,
             aliasRecord.title,
             aliasRecord.targetUrl,
             aliasRecord.isCustomSlug ? 1 : 0,
-            aliasRecord.createdAt
+            aliasRecord.createdAt,
+            aliasRecord.pathMode || 'root'
           ),
         ]);
       } else {
         await env.LINKS_DB.batch([
           env.LINKS_DB.prepare(
-            'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at, path_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
           ).bind(
             updatedRecord.slug,
             updatedRecord.ownerUser,
@@ -1608,7 +1639,8 @@ async function updateShortlinkRecord(
             1,
             updatedRecord.clicks,
             updatedRecord.createdAt,
-            updatedRecord.lastClickedAt
+            updatedRecord.lastClickedAt,
+            resolvedPathMode
           ),
           env.LINKS_DB.prepare(
             'DELETE FROM shortlinks WHERE slug = ? AND owner_user = ?'
@@ -4419,6 +4451,7 @@ async function handleApiRequest(
       clicks: 0,
       createdAt: new Date().toISOString(),
       lastClickedAt: null,
+      pathMode: 'root',
     };
 
     await saveShortlinkRecord(env, record);
@@ -4428,7 +4461,7 @@ async function handleApiRequest(
         ok: true,
         storageEngine: getLinksStorageEngine(env),
         antiBotMode: antiBot.mode,
-        shortUrl: `https://${primaryDomain}/s/${record.slug}`,
+        shortUrl: buildShortlinkFullUrl(primaryDomain, record.slug, 'root'),
         record,
       },
       201,
@@ -4466,6 +4499,7 @@ async function handleApiRequest(
       targetUrl?: string;
       title?: string;
       oldSlugAction?: string;
+      pathMode?: string;
     }>(request);
     if (!parsed.ok) {
       return jsonResponse({ ok: false, error: parsed.error }, parsed.status);
@@ -4525,6 +4559,10 @@ async function handleApiRequest(
 
     const oldSlugAction: 'disable' | 'keep_alias' =
       parsed.data.oldSlugAction === 'keep_alias' ? 'keep_alias' : 'disable';
+    const requestedPathMode: ShortlinkPathMode | undefined =
+      parsed.data.pathMode === 'root' || parsed.data.pathMode === 'legacy_s'
+        ? parsed.data.pathMode
+        : undefined;
 
     const updateResult = await updateShortlinkRecord(
       env,
@@ -4532,7 +4570,8 @@ async function handleApiRequest(
       finalSlug,
       safeTarget,
       nextTitle,
-      oldSlugAction
+      oldSlugAction,
+      requestedPathMode
     );
 
     if (!updateResult.ok) {
@@ -4548,6 +4587,7 @@ async function handleApiRequest(
     logInfo('shortlink_updated', {
       oldSlug,
       newSlug: updateResult.record.slug,
+      pathMode: updateResult.record.pathMode || 'root',
       oldSlugAction: finalSlug !== oldSlug ? oldSlugAction : 'unchanged',
       storageEngine: getLinksStorageEngine(env),
     });
@@ -4557,7 +4597,11 @@ async function handleApiRequest(
       storageEngine: getLinksStorageEngine(env),
       previousSlug: oldSlug,
       oldSlugAction: finalSlug !== oldSlug ? oldSlugAction : 'disable',
-      shortUrl: `https://${primaryDomain}/s/${updateResult.record.slug}`,
+      shortUrl: buildShortlinkFullUrl(
+        primaryDomain,
+        updateResult.record.slug,
+        updateResult.record.pathMode
+      ),
       record: updateResult.record,
       aliasRecord: updateResult.aliasRecord,
     });
@@ -4599,7 +4643,7 @@ async function handleApiRequest(
         env,
         ownerUser,
         'shortlink',
-        `${primaryDomain}/s/${result.record.slug}`,
+        buildShortlinkDisplayUrl(primaryDomain, result.record.slug, result.record.pathMode),
         result.record.title || result.record.targetUrl,
         result.record as unknown as Record<string, unknown>
       );
@@ -4711,6 +4755,7 @@ async function handleApiRequest(
             : new Date().toISOString(),
         lastClickedAt:
           typeof rawPayload.lastClickedAt === 'string' ? rawPayload.lastClickedAt : null,
+        pathMode: resolveShortlinkPathMode(rawPayload.pathMode, 'root'),
       };
       await saveShortlinkRecord(env, restored);
       await hardDeleteRecycleBinItem(env, ownerUser, itemId);
@@ -5597,7 +5642,7 @@ async function handleApiRequest(
 
     const defaultNote =
       parsed.data.action === 'disable_shortlink' && !parsed.data.adminNote
-        ? `Shortlink imy.li/s/${existing.targetValue} dinonaktifkan oleh Admin.`
+        ? `Shortlink imy.li/${existing.targetValue} dinonaktifkan oleh Admin.`
         : parsed.data.adminNote;
 
     const updated = await updateAbuseReportRecord(env, reportId, {
@@ -5735,11 +5780,19 @@ export default {
         });
       }
 
-      // 4. Shortlink Redirector: imy.li/s/$SLUG or links.vz.gay/s/$SLUG
-      //    Uses 302 + no-store so browsers don't cache over real click counting.
-      if (url.pathname.startsWith('/s/') && (request.method === 'GET' || request.method === 'HEAD')) {
-        const rawSlug = url.pathname.replace(/^\/s\//, '').split('/')[0] || '';
-        const slug = sanitizeSlug(rawSlug);
+      // 4. Shortlink Redirector:
+      //    - Primary root format on imy.li / www.imy.li: imy.li/$SLUG
+      //    - Dual-alias legacy format: imy.li/s/$SLUG (and links.vz.gay/s/$SLUG)
+      //    Uses direct HTTP 302 + no-store for real click counting, and returns a
+      //    dedicated HTTP 404 page when a shortlink does not exist or was deleted.
+      const isShortlinkApexHost = host === 'imy.li' || host === 'www.imy.li';
+      const isGetOrHead = request.method === 'GET' || request.method === 'HEAD';
+
+      const buildShortlinkRedirectOrNotFound = async (
+        rawCandidate: string,
+        displayPath: string
+      ): Promise<Response> => {
+        const slug = sanitizeSlug(rawCandidate);
         if (slug) {
           const record = await getShortlinkRecord(env, slug);
           if (record) {
@@ -5763,6 +5816,33 @@ export default {
               });
             }
           }
+        }
+        const notFoundDomain = (env.PRIMARY_MAIL_DOMAIN || 'imy.li').trim().toLowerCase() || 'imy.li';
+        return new Response(buildShortlinkNotFoundHtml(displayPath, notFoundDomain), {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store, max-age=0',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'X-Robots-Tag': 'noindex, nofollow',
+            'Content-Security-Policy':
+              "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+          },
+        });
+      };
+
+      if (isGetOrHead && url.pathname.startsWith('/s/')) {
+        const rawSlug = url.pathname.replace(/^\/s\//, '').split('/')[0] || '';
+        if (rawSlug) {
+          return await buildShortlinkRedirectOrNotFound(rawSlug, `s/${rawSlug}`);
+        }
+      }
+
+      if (isGetOrHead && isShortlinkApexHost) {
+        const rootCandidate = extractRootShortlinkSlug(url.pathname);
+        if (rootCandidate) {
+          return await buildShortlinkRedirectOrNotFound(rootCandidate, rootCandidate);
         }
       }
 

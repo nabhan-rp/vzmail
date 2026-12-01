@@ -100,7 +100,7 @@ export const ReportAbuseModal: React.FC<ReportAbuseModalProps> = ({
     if (!trimmedTarget) {
       setErrorMsg(
         service === 'vz_links_shortlink'
-          ? 'Masukkan URL atau kode tautan pendek imy.li/s/... yang ingin dilaporkan.'
+          ? 'Masukkan URL atau kode tautan pendek imy.li/... yang ingin dilaporkan.'
           : 'Target laporan tidak boleh kosong.'
       );
       return;
@@ -247,7 +247,7 @@ export const ReportAbuseModal: React.FC<ReportAbuseModalProps> = ({
                     type="text"
                     value={targetValue}
                     onChange={(e) => setTargetValue(e.target.value)}
-                    placeholder="Contoh: https://imy.li/s/promo123 atau promo123"
+                    placeholder="Contoh: https://imy.li/promo123 atau promo123"
                     className="w-full min-h-[44px] px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-[#243247] bg-white dark:bg-[#0B0F17] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/40 focus:border-amber-500"
                     disabled={submitting}
                     required

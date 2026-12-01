@@ -935,7 +935,7 @@ export function WorkerDomainConsole({
               <div className="p-3.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
                 <strong>Dual-Storage Otomatis (Cloudflare D1 Utama + LINKS_KV Fallback):</strong>{' '}
                 Saat ini Multi-Page Bio (<span className="font-mono">$USER.imy.li/$PAGE</span>)
-                dan Shortlink (<span className="font-mono">imy.li/s/$RANDOM</span>) sudah langsung
+                dan Shortlink (<span className="font-mono">imy.li/$SLUG</span>) sudah langsung
                 berfungsi memakai <span className="font-mono font-semibold">LINKS_KV</span>.
                 Kapan pun siap beralih ke database SQL penuh (klik atomik, ribuan tautan &amp;
                 halaman, gratis hingga 5 GB / 5 juta baca per hari), aktifkan binding{' '}
@@ -951,7 +951,7 @@ export function WorkerDomainConsole({
                   <span className="font-mono">vzmail</span> memiliki route{' '}
                   <span className="font-mono font-semibold">imy.li/*</span> (selain{' '}
                   <span className="font-mono">*.imy.li/*</span>) agar{' '}
-                  <span className="font-mono">https://imy.li/s/$CODE</span> langsung diarahkan ke
+                  <span className="font-mono">https://imy.li/$SLUG</span> langsung diarahkan ke
                   Worker.
                 </li>
                 <li>
@@ -1357,7 +1357,7 @@ export function WorkerDomainConsole({
                     </div>
                     {item.supportsBioSubdomain && (
                       <div>
-                        {username}.{item.domain} · {item.domain}/s/*
+                        {username}.{item.domain} · {item.domain}/*
                       </div>
                     )}
                   </td>

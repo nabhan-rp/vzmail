@@ -2370,7 +2370,7 @@ export function VzMailWorkspace({
               }}
               className="text-blue-600 dark:text-blue-400 hover:underline truncate cursor-pointer"
             >
-              {domain}/s/*
+              {domain}/*
             </button>
           </div>
           <div className="text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2 tabular-nums">

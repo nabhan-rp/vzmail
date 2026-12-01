@@ -1191,7 +1191,7 @@ export function VzLinksWorkspace({
             className="min-h-[40px] px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-[#191E28] dark:hover:bg-[#232A38] border border-slate-200 dark:border-[#2A303E] rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Scissors className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            <span>{domain}/s/ Shortener</span>
+            <span>{domain}/ Shortener</span>
           </button>
 
           <button
@@ -2300,8 +2300,8 @@ export function VzLinksWorkspace({
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                       {lang === 'id'
-                        ? `Tautan Bio, sub-halaman, dan shortlink ${domain}/s/ yang dihapus disimpan sementara selama ${RECYCLE_BIN_RETENTION_DAYS} hari sebelum dihapus permanen secara otomatis dari database Cloudflare.`
-                        : `Deleted Bio links, sub-pages, and ${domain}/s/ shortlinks are held for ${RECYCLE_BIN_RETENTION_DAYS} days before being permanently auto-purged from Cloudflare storage.`}
+                        ? `Tautan Bio, sub-halaman, dan shortlink ${domain}/ yang dihapus disimpan sementara selama ${RECYCLE_BIN_RETENTION_DAYS} hari sebelum dihapus permanen secara otomatis dari database Cloudflare.`
+                        : `Deleted Bio links, sub-pages, and ${domain}/ shortlinks are held for ${RECYCLE_BIN_RETENTION_DAYS} days before being permanently auto-purged from Cloudflare storage.`}
                     </p>
                   </div>
 
@@ -2350,7 +2350,7 @@ export function VzLinksWorkspace({
                       },
                       {
                         id: 'shortlink',
-                        label: `Shortlink (${domain}/s/)`,
+                        label: `Shortlink (${domain}/)`,
                       },
                     ] as { id: 'all' | RecycleBinItemType; label: string }[]
                   ).map((f) => (

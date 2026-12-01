@@ -1,8 +1,20 @@
 # Changelog (Pengembangan Prarilis)
 
-Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.4-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/s/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
+Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.5-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
 
 Format ini mengikuti prinsip [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/spec/v2.0.0.html) prarilis. Versi web publik tersedia di [`/changelog`](https://mail.vz.gay/changelog) dan [`https://links.vz.gay/changelog`](https://links.vz.gay/changelog).
+
+---
+
+## VZ Links (`imy.li`) — `v0.9.5-dev` (2026-12-01)
+
+**Tahap:** Pengembangan (`dev`)  
+**Domain:** `imy.li` · `links.vz.gay` · `mail.vz.gay`  
+**Tonggak:** Shortlink Langsung `imy.li/$slug` & Halaman 404 Khusus
+
+### Added & Improved
+- **Format Tautan Pendek Langsung `imy.li/$slug`:** Seluruh pembuatan shortlink di `imy.li`, `links.vz.gay`, tab Shortlinks di `mail.vz.gay`, serta panggilan API ekosistem VZ menghasilkan tautan pendek langsung `https://imy.li/$slug` dengan pengalihan `HTTP 302` instan tanpa mengganggu halaman Bio `*.imy.li`.
+- **Halaman 404 Khusus Shortlink & Perlindungan Rute Sistem:** Akses ke slug `imy.li/$slug` yang belum terdaftar atau telah dihapus kini mengembalikan halaman `HTTP 404` ringan (adaptif terang/gelap, `X-Robots-Tag: noindex, nofollow`), sementara rute aplikasi dan berkas statis dilindungi oleh `RESERVED_PAGE_SLUGS`.
 
 ---
 

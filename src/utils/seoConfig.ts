@@ -178,7 +178,7 @@ function getLinksSoftwareNode(): Record<string, unknown> {
     softwareVersion: CHANGELOG_VERSION.replace(/^v/, ''),
     inLanguage: ['id', 'en'],
     description:
-      'Platform Link-in-Bio multi-halaman ($USERNAME.imy.li & /$PAGE) berpasangan 1:1 dengan VZ Mail, pemendek URL mandiri (imy.li/s/), Studio desain QR Code kustom, foto profil AVIF, dan kontrol privasi indeksasi mesin pencari & AI.',
+      'Platform Link-in-Bio multi-halaman ($USERNAME.imy.li & /$PAGE) berpasangan 1:1 dengan VZ Mail, pemendek URL mandiri (imy.li/), Studio desain QR Code kustom, foto profil AVIF, dan kontrol privasi indeksasi mesin pencari & AI.',
     offers: {
       '@type': 'Offer',
       price: '0',
@@ -296,12 +296,12 @@ export function buildServiceSeoMeta(params: BuildServiceSeoParams): SeoMetadataP
   if (params.routeKind === 'links.vz.gay') {
     const title =
       lang === 'en'
-        ? 'VZ Links — Multi-Page Link-in-Bio & imy.li/s/ Shortener'
-        : 'VZ Links — Link-in-Bio *.imy.li & Shortlink imy.li/s/';
+        ? 'VZ Links — Multi-Page Link-in-Bio & imy.li/ Shortener'
+        : 'VZ Links — Link-in-Bio *.imy.li & Shortlink imy.li/';
     const description =
       lang === 'en'
-        ? 'Create multi-page Link-in-Bio subdomains ($USERNAME.imy.li/$PAGE), standalone imy.li/s/ shortlinks, custom QR codes, and opt-in Search/AI privacy controls.'
-        : 'Buat halaman Link-in-Bio multi-halaman ($USERNAME.imy.li/$PAGE), shortlink mandiri imy.li/s/, Studio QR Code kustom, dan kontrol opt-in SEO & AI.';
+        ? 'Create multi-page Link-in-Bio subdomains ($USERNAME.imy.li/$PAGE), standalone imy.li/ shortlinks, custom QR codes, and opt-in Search/AI privacy controls.'
+        : 'Buat halaman Link-in-Bio multi-halaman ($USERNAME.imy.li/$PAGE), shortlink mandiri imy.li/, Studio QR Code kustom, dan kontrol opt-in SEO & AI.';
 
     return {
       title,
@@ -312,7 +312,7 @@ export function buildServiceSeoMeta(params: BuildServiceSeoParams): SeoMetadataP
       ogType: 'website',
       ogSiteName: 'VZ Links',
       ogImage: DEFAULT_OG_IMAGE_LINKS,
-      ogImageAlt: 'VZ Links (links.vz.gay) — Multi-Page Link-in-Bio & imy.li/s/ URL Shortener',
+      ogImageAlt: 'VZ Links (links.vz.gay) — Multi-Page Link-in-Bio & imy.li/ URL Shortener',
       twitterTitle: title,
       twitterDescription: description,
       jsonLd: {
@@ -336,12 +336,12 @@ export function buildServiceSeoMeta(params: BuildServiceSeoParams): SeoMetadataP
   if (params.routeKind === 'shortlinks') {
     const title =
       lang === 'en'
-        ? 'imy.li/s/ URL Shortener & Instant QR Code — VZ Links'
-        : 'Pemendek URL imy.li/s/ & QR Code Instan — VZ Links';
+        ? 'imy.li URL Shortener & Instant QR Code — VZ Links'
+        : 'Pemendek URL imy.li & QR Code Instan — VZ Links';
     const description =
       lang === 'en'
-        ? 'Shorten any URL instantly into imy.li/s/code with optional custom slugs, real click tracking, and downloadable PNG/SVG QR codes. Works with or without login.'
-        : 'Singkatkan URL panjang ke imy.li/s/kode secara instan dengan slug kustom, hitungan klik nyata, dan QR Code PNG/SVG. Dapat dipakai dengan atau tanpa login.';
+        ? 'Shorten any URL instantly into imy.li/slug with optional custom slugs, real click tracking, and downloadable PNG/SVG QR codes. Works with or without login.'
+        : 'Singkatkan URL panjang ke imy.li/slug secara instan dengan slug kustom, hitungan klik nyata, dan QR Code PNG/SVG. Dapat dipakai dengan atau tanpa login.';
 
     return {
       title,
@@ -350,9 +350,9 @@ export function buildServiceSeoMeta(params: BuildServiceSeoParams): SeoMetadataP
       robotsMeta: 'index, follow, max-image-preview:large',
       xRobotsTag: 'index, follow, max-image-preview:large',
       ogType: 'website',
-      ogSiteName: 'VZ Links — imy.li/s/',
+      ogSiteName: 'VZ Links — imy.li',
       ogImage: DEFAULT_OG_IMAGE_LINKS,
-      ogImageAlt: 'Pemendek URL imy.li/s/ oleh VZ Links',
+      ogImageAlt: 'Pemendek URL imy.li oleh VZ Links',
       twitterTitle: title,
       twitterDescription: description,
       jsonLd: {
@@ -614,7 +614,7 @@ export function buildHostRobotsTxt(
         : 'https://mail.vz.gay';
 
   return [
-    '# VZ Mail (mail.vz.gay) & VZ Links (links.vz.gay, imy.li/s/)',
+    '# VZ Mail (mail.vz.gay) & VZ Links (links.vz.gay, imy.li)',
     '# Search engines and AI Search / LLM Crawlers are welcome on public service pages.',
     `# AI Documentation: ${sitemapOrigin}/llms.txt`,
     `# Full AI Reference: ${sitemapOrigin}/llms-full.txt`,
@@ -688,13 +688,13 @@ ${entries}
 export function buildLlmsTxt(): string {
   return `# VZ Mail & VZ Links
 
-> Privacy-first local email (@imy.li) and paired Link-in-Bio (*.imy.li) + URL Shortener (imy.li/s/) suite built by ${PUBLISHER_NAME} (${PUBLISHER_URL}) and running on Cloudflare Workers.
+> Privacy-first local email (@imy.li) and paired Link-in-Bio (*.imy.li) + URL Shortener (imy.li/) suite built by ${PUBLISHER_NAME} (${PUBLISHER_URL}) and running on Cloudflare Workers.
 
 ## Services
 
 - [VZ Mail (mail.vz.gay)](https://mail.vz.gay/): Zero-retention local-first email service for @imy.li handles. Inbound mail uses Cloudflare Email Routing with 72-hour ephemeral KV transit (Pop-and-Purge), local IndexedDB storage, unlimited +tag and dot (.) aliases, mailto:/vCard QR codes, DNS/RDAP sender verification, and password-encrypted MyVault (.vzvault) backups.
 - [VZ Links (links.vz.gay)](https://links.vz.gay/): Multi-page Link-in-Bio Studio paired 1:1 with VZ Mail handles ($USERNAME.imy.li and $USERNAME.imy.li/$PAGE). Includes per-page themes, AVIF/WebP profile photos, custom QR Code design studio (colors, dot/corner styles, text frames, centered Bio avatar), 14-day Recycle Bin, and Meta-style opt-in Search/AI indexing privacy controls.
-- [imy.li/s/ URL Shortener](https://imy.li/): Standalone URL shortener (imy.li/s/$CODE) usable with or without login, supporting custom slugs, uncached HTTP 302 click counting, and instant QR Code PNG/SVG downloads.
+- [imy.li URL Shortener](https://imy.li/): Standalone URL shortener (imy.li/$SLUG) usable with or without login, supporting custom slugs, uncached HTTP 302 click counting, and instant QR Code PNG/SVG downloads.
 
 ## Releases & Documentation
 
@@ -733,7 +733,7 @@ Universal SSO: https://accounts.vz.gay (Account Portal: https://myaccount.vz.gay
 
 1. **https://mail.vz.gay** — VZ Mail web application & PWA for @imy.li accounts.
 2. **https://links.vz.gay** — VZ Links Studio for managing multi-page Link-in-Bio, QR designs, Recycle Bin, and Bio indexing preferences.
-3. **https://imy.li** & **https://imy.li/s/$CODE** — Standalone URL shortener & HTTP 302 redirector.
+3. **https://imy.li** & **https://imy.li/$SLUG** — Standalone URL shortener & HTTP 302 redirector.
 4. **https://$USERNAME.imy.li** & **https://$USERNAME.imy.li/$PAGE** — Public Link-in-Bio pages isolated with Zero-Cookie PSL headers and strict CSP.
 5. **https://mail.vz.gay/changelog** & **https://links.vz.gay/changelog** — Public bilingual pre-1.0 development changelog timeline.
 

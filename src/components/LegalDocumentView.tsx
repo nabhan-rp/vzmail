@@ -28,8 +28,8 @@ function getTermsSections(lang: Language): LegalSection[] {
         id: 'scope',
         heading: '1. Scope & Service Operator',
         paragraphs: [
-          'These Terms of Service ("Terms") govern your access to and use of the vz.gay ecosystem services operated by PT Galeri Langkah Bahagia Yuwana ("galbay", "we", or "us"), including VZ Mail (mail.vz.gay and @imy.li mailboxes), VZ Links (links.vz.gay, *.imy.li multi-page Link-in-Bio profiles, and imy.li/s/ URL shortener), and related edge routing infrastructure.',
-          'Authentication is unified through accounts.vz.gay / myaccount.vz.gay (Auth0 SSO). Activation of VZ Mail and VZ Links is strictly opt-in; by activating either service or shortening a link on imy.li/s/, you agree to these Terms and our Privacy Policy.',
+          'These Terms of Service ("Terms") govern your access to and use of the vz.gay ecosystem services operated by PT Galeri Langkah Bahagia Yuwana ("galbay", "we", or "us"), including VZ Mail (mail.vz.gay and @imy.li mailboxes), VZ Links (links.vz.gay, *.imy.li multi-page Link-in-Bio profiles, and imy.li/ URL shortener), and related edge routing infrastructure.',
+          'Authentication is unified through accounts.vz.gay / myaccount.vz.gay (Auth0 SSO). Activation of VZ Mail and VZ Links is strictly opt-in; by activating either service or shortening a link on imy.li/, you agree to these Terms and our Privacy Policy.',
         ],
       },
       {
@@ -50,13 +50,13 @@ function getTermsSections(lang: Language): LegalSection[] {
         id: 'tld-li',
         heading: '3. Compliance with .li ccTLD Registry & Anti-Abuse Policy (SWITCH)',
         paragraphs: [
-          'Email identities (@imy.li), public bio subdomains (*.imy.li), and shortlinks (imy.li/s/) operate under the .li country-code top-level domain administered by SWITCH Registry (Liechtenstein).',
-          'All users—including anonymous guest users of imy.li/s/—must strictly comply with SWITCH anti-abuse requirements and international internet safety standards:',
+          'Email identities (@imy.li), public bio subdomains (*.imy.li), and shortlinks (imy.li/) operate under the .li country-code top-level domain administered by SWITCH Registry (Liechtenstein).',
+          'All users—including anonymous guest users of imy.li/—must strictly comply with SWITCH anti-abuse requirements and international internet safety standards:',
         ],
         bullets: [
           'Zero Phishing & Malware: Do not shorten, host, or email links leading to credential harvesting pages, malware payloads, ransomware, trojans, or deceptive login clones.',
           'Zero Spam / Unsolicited Bulk Email (UCE): VZ Mail may not be used for mass unsolicited marketing, email harvesting, spoofing, or automated scraping.',
-          'Zero Fraudulent Redirects & Impersonation: Do not use *.imy.li or imy.li/s/ to impersonate banks, government agencies, payment processors, or official vz.gay / imy.li staff.',
+          'Zero Fraudulent Redirects & Impersonation: Do not use *.imy.li or imy.li/ to impersonate banks, government agencies, payment processors, or official vz.gay / imy.li staff.',
           'Rapid Takedown Cooperation: Confirmed abusive shortlinks, bio pages, or mailboxes are immediately terminated and purged from Cloudflare D1/KV/R2 upon detection or valid report to abuse@imy.li.',
         ],
       },
@@ -90,7 +90,7 @@ function getTermsSections(lang: Language): LegalSection[] {
           'Temporary Deactivation: You may temporarily deactivate your entire Bio profile (*.imy.li) or individual sub-pages (/$PAGE). Deactivated pages are hidden from public visitors while preserving your stored records until you reactivate them.',
           '14-Day Recycle Bin: Deleted Bio links, sub-pages, and (for signed-in users) shortlinks can be moved to the Recycle Bin. Live redirects stop immediately. Items in the Recycle Bin are automatically and permanently purged from Cloudflare D1/KV after 14 days unless restored earlier.',
           'Permanent Deletion & 3-Day Anti-Brute-Force Cooldown: Choosing permanent Bio deletion executes a hard DELETE across Cloudflare D1, KV, and R2 (including AVIF profile photos). To prevent rapid delete/recreate database rewrite abuse (brute-force overload), a 3-day (72-hour) cooldown applies before the same username may recreate a Bio profile.',
-          'Shortlink Deletion: Deleting an imy.li/s/ shortlink removes it immediately from active edge routing so it stops redirecting right away.',
+          'Shortlink Deletion: Deleting an imy.li/ shortlink removes it immediately from active edge routing so it stops redirecting right away.',
         ],
       },
       {
@@ -109,8 +109,8 @@ function getTermsSections(lang: Language): LegalSection[] {
       id: 'scope',
       heading: '1. Ruang Lingkup Layanan & Identitas Operator',
       paragraphs: [
-        'Syarat & Ketentuan Layanan ("Ketentuan") ini mengatur penggunaan seluruh layanan ekosistem vz.gay yang dioperasikan oleh PT Galeri Langkah Bahagia Yuwana ("galbay", "kami"), meliputi VZ Mail (mail.vz.gay dan kotak surat @imy.li), VZ Links (links.vz.gay, halaman Multi-Page Link-in-Bio *.imy.li, serta pemendek tautan imy.li/s/), beserta infrastruktur edge terkait.',
-        'Autentikasi akun dipusatkan melalui SSO Universal accounts.vz.gay / myaccount.vz.gay (Auth0). Aktivasi VZ Mail dan VZ Links bersifat opt-in (pilihan sukarela). Dengan mengaktifkan salah satu layanan atau menyingkat tautan melalui imy.li/s/, Anda menyatakan setuju dan terikat pada Ketentuan ini serta Kebijakan Privasi kami.',
+        'Syarat & Ketentuan Layanan ("Ketentuan") ini mengatur penggunaan seluruh layanan ekosistem vz.gay yang dioperasikan oleh PT Galeri Langkah Bahagia Yuwana ("galbay", "kami"), meliputi VZ Mail (mail.vz.gay dan kotak surat @imy.li), VZ Links (links.vz.gay, halaman Multi-Page Link-in-Bio *.imy.li, serta pemendek tautan imy.li/), beserta infrastruktur edge terkait.',
+        'Autentikasi akun dipusatkan melalui SSO Universal accounts.vz.gay / myaccount.vz.gay (Auth0). Aktivasi VZ Mail dan VZ Links bersifat opt-in (pilihan sukarela). Dengan mengaktifkan salah satu layanan atau menyingkat tautan melalui imy.li/, Anda menyatakan setuju dan terikat pada Ketentuan ini serta Kebijakan Privasi kami.',
       ],
     },
     {
@@ -131,13 +131,13 @@ function getTermsSections(lang: Language): LegalSection[] {
       id: 'tld-li',
       heading: '3. Kepatuhan Kebijakan ccTLD .li (SWITCH Registry — Liechtenstein)',
       paragraphs: [
-        'Identitas email (@imy.li), subdomain bio publik (*.imy.li), dan pemendek URL (imy.li/s/) beroperasi di bawah ccTLD .li yang dikelola oleh SWITCH Registry (Liechtenstein).',
-        'Seluruh pengguna—baik pengguna akun SSO maupun tamu tanpa login pada imy.li/s/—wajib mematuhi kebijakan anti-penyalahgunaan SWITCH serta standar keamanan internet internasional:',
+        'Identitas email (@imy.li), subdomain bio publik (*.imy.li), dan pemendek URL (imy.li/) beroperasi di bawah ccTLD .li yang dikelola oleh SWITCH Registry (Liechtenstein).',
+        'Seluruh pengguna—baik pengguna akun SSO maupun tamu tanpa login pada imy.li/—wajib mematuhi kebijakan anti-penyalahgunaan SWITCH serta standar keamanan internet internasional:',
       ],
       bullets: [
         'Anti-Phishing & Anti-Malware: Dilarang menyingkat, menayangkan, atau mengirimkan tautan menuju situs pencurian kredensial (phishing), malware, ransomware, skrip berbahaya, atau halaman login palsu.',
         'Anti-Spam / UCE: VZ Mail dilarang digunakan untuk pengiriman email massal tanpa izin (spam/UCE), spoofing identitas pengirim, atau penipuan elektronik.',
-        'Anti-Peniruan Identitas (Impersonation): Dilarang menggunakan *.imy.li atau imy.li/s/ untuk meniru instansi pemerintah, bank, layanan pembayaran, maupun staf resmi vz.gay / imy.li.',
+        'Anti-Peniruan Identitas (Impersonation): Dilarang menggunakan *.imy.li atau imy.li/ untuk meniru instansi pemerintah, bank, layanan pembayaran, maupun staf resmi vz.gay / imy.li.',
         'Tindakan Cepat Takedown: Tautan pendek, halaman bio, atau akses surat elektronik yang terbukti melanggar akan segera dinonaktifkan dan dihapus dari Cloudflare D1/KV/R2 saat terdeteksi atau dilaporkan melalui abuse@imy.li.',
       ],
     },
@@ -171,7 +171,7 @@ function getTermsSections(lang: Language): LegalSection[] {
         'Nonaktifkan Sementara (Temporary Deactivate): Anda dapat menonaktifkan sementara seluruh halaman Bio (*.imy.li) atau masing-masing sub-halaman (/$PAGE). Halaman tidak akan terlihat publik sementara data tetap aman tersimpan di database hingga Anda aktifkan kembali.',
         'Recycle Bin 14 Hari (Auto-Purge): Tautan Bio, sub-halaman, maupun shortlink (untuk akun SSO) yang dihapus dapat ditempatkan di Recycle Bin. Redirect aktif langsung berhenti seketika. Item yang tidak dipulihkan dalam 14 hari akan dibersihkan secara permanen dan otomatis dari Cloudflare D1/KV.',
         'Hapus Permanen Bio & Masa Tunggu (Cooldown) 3 Hari: Penghapusan permanen profil Bio mengeksekusi penghapusan nyata (hard DELETE) pada seluruh baris Cloudflare D1, KV, dan file foto AVIF di R2. Untuk mencegah serangan brute-force rewrite database yang membebani kuota Cloudflare, berlaku masa tunggu 3 hari (72 jam) sebelum username yang sama dapat membuat ulang profil Bio.',
-        'Penghapusan Shortlink: Penghapusan shortlink imy.li/s/ langsung menghapus rute redirect dari database edge secara nyata (bukan sekadar disembunyikan di tampilan).',
+        'Penghapusan Shortlink: Penghapusan shortlink imy.li/ langsung menghapus rute redirect dari database edge secara nyata (bukan sekadar disembunyikan di tampilan).',
       ],
     },
     {
@@ -192,7 +192,7 @@ function getPrivacySections(lang: Language): LegalSection[] {
         id: 'controller',
         heading: '1. Data Controller & Privacy-by-Design Commitment',
         paragraphs: [
-          'PT Galeri Langkah Bahagia Yuwana ("galbay", "we") operates VZ Mail (mail.vz.gay / @imy.li) and VZ Links (links.vz.gay / *.imy.li / imy.li/s/) under a strict data-minimization architecture. We never sell personal data, inject third-party advertising trackers into public bio pages, or build behavioral ad profiles.',
+          'PT Galeri Langkah Bahagia Yuwana ("galbay", "we") operates VZ Mail (mail.vz.gay / @imy.li) and VZ Links (links.vz.gay / *.imy.li / imy.li/) under a strict data-minimization architecture. We never sell personal data, inject third-party advertising trackers into public bio pages, or build behavioral ad profiles.',
         ],
       },
       {
@@ -219,8 +219,8 @@ function getPrivacySections(lang: Language): LegalSection[] {
         ],
         bullets: [
           'EXIF Metadata Stripping: Bio profile photos are cropped and re-encoded client-side via browser Canvas into compact AVIF format (max 256×256 px), automatically stripping camera EXIF, GPS location, and device metadata prior to upload.',
-          'Aggregate Click Counters: Bio link clicks and imy.li/s/ shortlink redirects increment a simple numeric counter only. We do not sell visitor IP profiles or embed third-party analytics pixels on *.imy.li or imy.li/s/.',
-          'Guest Shortlinks: Anonymous imy.li/s/ shortlinks store only the target URL, slug, optional label, creation timestamp, and numeric click count; your recent guest slugs are saved locally in browser localStorage.',
+          'Aggregate Click Counters: Bio link clicks and imy.li/ shortlink redirects increment a simple numeric counter only. We do not sell visitor IP profiles or embed third-party analytics pixels on *.imy.li or imy.li/.',
+          'Guest Shortlinks: Anonymous imy.li/ shortlinks store only the target URL, slug, optional label, creation timestamp, and numeric click count; your recent guest slugs are saved locally in browser localStorage.',
         ],
       },
       {
@@ -251,7 +251,7 @@ function getPrivacySections(lang: Language): LegalSection[] {
       id: 'controller',
       heading: '1. Pengendali Data & Komitmen Privacy-by-Design',
       paragraphs: [
-        'PT Galeri Langkah Bahagia Yuwana ("galbay", "kami") mengoperasikan VZ Mail (mail.vz.gay / @imy.li) dan VZ Links (links.vz.gay / *.imy.li / imy.li/s/) dengan prinsip minimisasi data yang ketat. Kami tidak pernah menjual data pribadi pengguna, tidak memasang skrip pelacak iklan pihak ketiga pada halaman Bio publik, dan tidak membangun profil periklanan.',
+        'PT Galeri Langkah Bahagia Yuwana ("galbay", "kami") mengoperasikan VZ Mail (mail.vz.gay / @imy.li) dan VZ Links (links.vz.gay / *.imy.li / imy.li/) dengan prinsip minimisasi data yang ketat. Kami tidak pernah menjual data pribadi pengguna, tidak memasang skrip pelacak iklan pihak ketiga pada halaman Bio publik, dan tidak membangun profil periklanan.',
       ],
     },
     {
@@ -278,8 +278,8 @@ function getPrivacySections(lang: Language): LegalSection[] {
       ],
       bullets: [
         'Penghapusan Metadata EXIF Otomatis: Foto profil Bio dipotong dan dikodekan ulang langsung di browser melalui Canvas menjadi format AVIF ringan (maksimal 256×256 px), sehingga metadata EXIF kamera, koordinat GPS, dan info perangkat terhapus sebelum diunggah.',
-        'Penghitung Klik Agregat: Klik pada tautan Bio dan pengalihan imy.li/s/ hanya menambah penghitung angka total klik secara agregat. Kami tidak menjual riwayat alamat IP pengunjung atau memasang piksel pelacak pihak ketiga.',
-        'Shortlink Mode Tamu: Tautan pendek imy.li/s/ yang dibuat tanpa login hanya menyimpan URL tujuan, slug, label opsional, waktu pembuatan, dan angka klik; daftar riwayat tamu disimpan secara lokal di localStorage browser Anda.',
+        'Penghitung Klik Agregat: Klik pada tautan Bio dan pengalihan imy.li/ hanya menambah penghitung angka total klik secara agregat. Kami tidak menjual riwayat alamat IP pengunjung atau memasang piksel pelacak pihak ketiga.',
+        'Shortlink Mode Tamu: Tautan pendek imy.li/ yang dibuat tanpa login hanya menyimpan URL tujuan, slug, label opsional, waktu pembuatan, dan angka klik; daftar riwayat tamu disimpan secara lokal di localStorage browser Anda.',
       ],
     },
     {
@@ -346,8 +346,8 @@ export function LegalDocumentView({
 
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-[68ch]">
             {lang === 'id'
-              ? 'Berlaku untuk seluruh layanan VZ Mail (@imy.li) dan VZ Links (*.imy.li & imy.li/s/) yang dioperasikan oleh PT Galeri Langkah Bahagia Yuwana (galbay). Diperbarui: November 2026.'
-              : 'Applies to all VZ Mail (@imy.li) and VZ Links (*.imy.li & imy.li/s/) services operated by PT Galeri Langkah Bahagia Yuwana (galbay). Last updated: November 2026.'}
+              ? 'Berlaku untuk seluruh layanan VZ Mail (@imy.li) dan VZ Links (*.imy.li & imy.li/) yang dioperasikan oleh PT Galeri Langkah Bahagia Yuwana (galbay). Diperbarui: November 2026.'
+              : 'Applies to all VZ Mail (@imy.li) and VZ Links (*.imy.li & imy.li/) services operated by PT Galeri Langkah Bahagia Yuwana (galbay). Last updated: November 2026.'}
           </p>
         </div>
 

@@ -40,8 +40,8 @@ export function CrossServiceOfferBar({
               </span>{' '}
               <span>
                 {lang === 'id'
-                  ? `Ingin sekalian membuat halaman Link-in-Bio ${username}.${domain} & Shortlink ${domain}/s/ di VZ Links?`
-                  : `Would you also like to create your paired ${username}.${domain} Link-in-Bio & ${domain}/s/ shortlinks on VZ Links?`}
+                  ? `Ingin sekalian membuat halaman Link-in-Bio ${username}.${domain} & Shortlink ${domain}/ di VZ Links?`
+                  : `Would you also like to create your paired ${username}.${domain} Link-in-Bio & ${domain}/ shortlinks on VZ Links?`}
               </span>
             </div>
           </div>
