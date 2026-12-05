@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS shortlinks (
   path_mode TEXT NOT NULL DEFAULT 'root'
 );
 
+CREATE TABLE IF NOT EXISTS retired_shortlink_slugs (
+  slug TEXT PRIMARY KEY,
+  owner_user TEXT,
+  reason TEXT NOT NULL DEFAULT 'deleted',
+  retired_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS links_recycle_bin (
   id TEXT PRIMARY KEY,
   owner_user TEXT NOT NULL,
@@ -118,6 +125,7 @@ CREATE INDEX IF NOT EXISTS idx_bio_pages_user ON bio_pages(username, page_slug);
 CREATE INDEX IF NOT EXISTS idx_bio_links_page ON bio_links(page_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_bio_avatars_user ON bio_avatars(username, page_slug);
 CREATE INDEX IF NOT EXISTS idx_shortlinks_owner_created ON shortlinks(owner_user, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_retired_shortlinks_owner ON retired_shortlink_slugs(owner_user, retired_at DESC);
 CREATE INDEX IF NOT EXISTS idx_recycle_bin_owner ON links_recycle_bin(owner_user, deleted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_recycle_bin_expires ON links_recycle_bin(expires_at);
 CREATE INDEX IF NOT EXISTS idx_mail_blocklist_owner ON mail_blocklist(owner_user, created_at DESC);

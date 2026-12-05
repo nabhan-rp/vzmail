@@ -64,6 +64,7 @@ import {
   buildShortlinkDisplayUrl,
   buildShortlinkFullUrl,
   buildShortlinkNotFoundHtml,
+  canReclaimRetiredSlug,
   detectRawImageMime,
   detectValidatedAvatarMime,
   extractRootShortlinkSlug,
@@ -87,6 +88,8 @@ import {
   type BioWorkspaceData,
   type RecycleBinItemType,
   type RecycleBinRecord,
+  type RetiredShortlinkReason,
+  type RetiredShortlinkRecord,
   type ShortlinkPathMode,
   type ShortlinkRecord,
 } from '../src/utils/linksModel.ts';
@@ -1216,6 +1219,12 @@ const D1_BOOTSTRAP_STATEMENTS: readonly string[] = [
     last_clicked_at TEXT,
     path_mode TEXT NOT NULL DEFAULT 'root'
   )`,
+  `CREATE TABLE IF NOT EXISTS retired_shortlink_slugs (
+    slug TEXT PRIMARY KEY,
+    owner_user TEXT,
+    reason TEXT NOT NULL DEFAULT 'deleted',
+    retired_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS links_recycle_bin (
     id TEXT PRIMARY KEY,
     owner_user TEXT NOT NULL,
@@ -1258,6 +1267,7 @@ const D1_BOOTSTRAP_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_bio_links_page ON bio_links(page_id, sort_order)`,
   `CREATE INDEX IF NOT EXISTS idx_bio_avatars_user ON bio_avatars(username, page_slug)`,
   `CREATE INDEX IF NOT EXISTS idx_shortlinks_owner_created ON shortlinks(owner_user, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_retired_shortlinks_owner ON retired_shortlink_slugs(owner_user, retired_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_recycle_bin_owner ON links_recycle_bin(owner_user, deleted_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_recycle_bin_expires ON links_recycle_bin(expires_at)`,
   `CREATE INDEX IF NOT EXISTS idx_mail_blocklist_owner ON mail_blocklist(owner_user, created_at DESC)`,
@@ -1326,7 +1336,7 @@ async function ensureLinksD1Schema(env: WorkerEnv): Promise<boolean> {
         }
 
         d1SchemaReady = true;
-        logInfo('d1_schema_bootstrapped', { tables: 9, migratedCols: alterStmts.length });
+        logInfo('d1_schema_bootstrapped', { tables: 10, migratedCols: alterStmts.length });
         return true;
       } catch (err) {
         logError('d1_schema_bootstrap_failed', err);
@@ -1696,13 +1706,21 @@ async function updateShortlinkRecord(
     }
   }
 
+  if (slugChanged) {
+    await clearRetiredShortlinkSlug(env, updatedRecord.slug);
+    if (!aliasRecord) {
+      await recordRetiredShortlinkSlug(env, existing.slug, existing.ownerUser, 'renamed');
+    }
+  }
+
   return { ok: true, record: updatedRecord, aliasRecord };
 }
 
 async function deleteShortlinkRecord(
   env: WorkerEnv,
   slug: string,
-  ownerUser: string | null
+  ownerUser: string | null,
+  retireReason: RetiredShortlinkReason = 'deleted'
 ): Promise<{ deleted: boolean; forbidden?: boolean; record?: ShortlinkRecord }> {
   const existing = await getShortlinkRecord(env, slug);
   if (!existing) {
@@ -1730,6 +1748,7 @@ async function deleteShortlinkRecord(
       }
     }
   }
+  await recordRetiredShortlinkSlug(env, slug, existing.ownerUser, retireReason);
   return { deleted: true, record: existing };
 }
 
@@ -1759,7 +1778,168 @@ async function forceDeleteShortlinkByAdmin(
       }
     }
   }
+  // Permanently lock moderated slugs against reuse even if already deleted or in Recycle Bin
+  await recordRetiredShortlinkSlug(env, slug, null, 'admin_takedown');
   return { deleted: Boolean(existing), slug };
+}
+
+function normalizeRetiredReason(raw: unknown): RetiredShortlinkReason {
+  if (
+    raw === 'deleted' ||
+    raw === 'recycled' ||
+    raw === 'renamed' ||
+    raw === 'admin_takedown'
+  ) {
+    return raw;
+  }
+  return 'deleted';
+}
+
+async function getRetiredShortlinkRecord(
+  env: WorkerEnv,
+  slug: string
+): Promise<RetiredShortlinkRecord | null> {
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      const row = await env.LINKS_DB.prepare(
+        'SELECT slug, owner_user, reason, retired_at FROM retired_shortlink_slugs WHERE slug = ? LIMIT 1'
+      )
+        .bind(slug)
+        .first<{
+          slug: string;
+          owner_user: string | null;
+          reason: string;
+          retired_at: string;
+        }>();
+      if (row) {
+        return {
+          slug: row.slug,
+          ownerUser: row.owner_user || null,
+          reason: normalizeRetiredReason(row.reason),
+          retiredAt: row.retired_at,
+        };
+      }
+    } catch (err) {
+      logError('d1_get_retired_shortlink_failed', err, { slug });
+    }
+  }
+  if (env.LINKS_KV) {
+    try {
+      const raw = await env.LINKS_KV.get<Partial<RetiredShortlinkRecord>>(
+        `short_retired:${slug}`,
+        'json'
+      );
+      if (raw && typeof raw === 'object') {
+        return {
+          slug: typeof raw.slug === 'string' && raw.slug ? raw.slug : slug,
+          ownerUser: typeof raw.ownerUser === 'string' && raw.ownerUser ? raw.ownerUser : null,
+          reason: normalizeRetiredReason(raw.reason),
+          retiredAt: typeof raw.retiredAt === 'string' ? raw.retiredAt : new Date().toISOString(),
+        };
+      }
+    } catch (err) {
+      logError('kv_get_retired_shortlink_failed', err, { slug });
+    }
+  }
+  return null;
+}
+
+async function recordRetiredShortlinkSlug(
+  env: WorkerEnv,
+  slug: string,
+  ownerUser: string | null,
+  reason: RetiredShortlinkReason
+): Promise<void> {
+  const retiredAt = new Date().toISOString();
+  const effectiveOwner = reason === 'admin_takedown' ? null : ownerUser;
+  let persistedToD1 = false;
+
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      await env.LINKS_DB.prepare(
+        `INSERT INTO retired_shortlink_slugs (slug, owner_user, reason, retired_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(slug) DO UPDATE SET
+           owner_user = CASE
+             WHEN retired_shortlink_slugs.reason = 'admin_takedown' AND excluded.reason != 'admin_takedown'
+               THEN NULL
+             ELSE excluded.owner_user
+           END,
+           reason = CASE
+             WHEN retired_shortlink_slugs.reason = 'admin_takedown'
+               THEN 'admin_takedown'
+             ELSE excluded.reason
+           END,
+           retired_at = excluded.retired_at`
+      )
+        .bind(slug, effectiveOwner, reason, retiredAt)
+        .run();
+      persistedToD1 = true;
+    } catch (err) {
+      logError('d1_record_retired_shortlink_failed', err, { slug, reason });
+    }
+  }
+
+  if (env.LINKS_KV) {
+    try {
+      if (persistedToD1) {
+        await env.LINKS_KV.delete(`short_retired:${slug}`);
+      } else {
+        const existingKv = await env.LINKS_KV.get<Partial<RetiredShortlinkRecord>>(
+          `short_retired:${slug}`,
+          'json'
+        );
+        const keepTakedown =
+          existingKv?.reason === 'admin_takedown' && reason !== 'admin_takedown';
+        const record: RetiredShortlinkRecord = {
+          slug,
+          ownerUser: keepTakedown ? null : effectiveOwner,
+          reason: keepTakedown ? 'admin_takedown' : reason,
+          retiredAt,
+        };
+        await env.LINKS_KV.put(`short_retired:${slug}`, JSON.stringify(record));
+      }
+    } catch (err) {
+      logError('kv_record_retired_shortlink_failed', err, { slug, reason });
+    }
+  }
+}
+
+async function clearRetiredShortlinkSlug(env: WorkerEnv, slug: string): Promise<void> {
+  if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
+    try {
+      await env.LINKS_DB.prepare('DELETE FROM retired_shortlink_slugs WHERE slug = ?')
+        .bind(slug)
+        .run();
+    } catch (err) {
+      logError('d1_clear_retired_shortlink_failed', err, { slug });
+    }
+  }
+  if (env.LINKS_KV) {
+    try {
+      await env.LINKS_KV.delete(`short_retired:${slug}`);
+    } catch (err) {
+      logError('kv_clear_retired_shortlink_failed', err, { slug });
+    }
+  }
+}
+
+async function generateFreshAvailableShortlinkSlug(
+  env: WorkerEnv,
+  startLength: 6 | 7 = 6
+): Promise<string> {
+  const lengths = startLength === 6 ? [6, 6, 6, 6, 7, 7, 7, 8, 8] : [7, 7, 7, 8, 8, 8];
+  for (const len of lengths) {
+    const candidate = generateShortlinkCode(len);
+    const [active, retired] = await Promise.all([
+      getShortlinkRecord(env, candidate),
+      getRetiredShortlinkRecord(env, candidate),
+    ]);
+    if (!active && !retired) {
+      return candidate;
+    }
+  }
+  return generateShortlinkCode(9);
 }
 
 // ---------------------------------------------------------------------------
@@ -4244,6 +4424,7 @@ async function handleApiRequest(
     let ownerUser: string | null = requestedOwnerUser;
 
     let hasVerifiedAuth0Sso = false;
+    let verifiedReclaimOwner: string | null = null;
     const rawAuthHeader = (request.headers.get('Authorization') || '').trim();
     const hasBearerHeader = /^bearer\s+/i.test(rawAuthHeader);
     const ecosystemAuthOptions = {
@@ -4265,6 +4446,9 @@ async function handleApiRequest(
         // when created from sibling VZ apps (builder, desk, files, etc.) with a Bearer SSO token.
         if (!ownerUser && authCheck.auth.user?.canonicalUsername) {
           ownerUser = authCheck.auth.user.canonicalUsername;
+        }
+        if (hasVerifiedAuth0Sso || authCheck.auth.mode === 'local_dev_fallback') {
+          verifiedReclaimOwner = authCheck.auth.user?.canonicalUsername || ownerUser;
         }
       } else if (requestedOwnerUser) {
         // Explicit ownerUser was claimed in request body, so strict auth failure must reject
@@ -4399,6 +4583,7 @@ async function handleApiRequest(
     const rawCustom = String(parsed.data.customSlug ?? parsed.data.slug ?? '').trim();
     let finalSlug = '';
     let isCustomSlug = false;
+    let reclaimedRetiredSlug = false;
 
     if (rawCustom) {
       const cleanCustom = sanitizeShortlinkSlugInput(rawCustom);
@@ -4413,12 +4598,15 @@ async function handleApiRequest(
           shortlinkCorsHeaders
         );
       }
-      const existing = await getShortlinkRecord(env, cleanCustom);
-      if (existing) {
+      const [existing, retired] = await Promise.all([
+        getShortlinkRecord(env, cleanCustom),
+        getRetiredShortlinkRecord(env, cleanCustom),
+      ]);
+      if (existing || (retired && !canReclaimRetiredSlug(retired, verifiedReclaimOwner))) {
         return jsonResponse(
           {
             ok: false,
-            error: `Slug "${cleanCustom}" sudah dipakai. Pilih slug lain atau kosongkan untuk kode acak.`,
+            error: `Slug "${cleanCustom}" tidak tersedia. Pilih slug lain atau kosongkan untuk kode acak.`,
           },
           409,
           shortlinkCorsHeaders
@@ -4426,18 +4614,9 @@ async function handleApiRequest(
       }
       finalSlug = cleanCustom;
       isCustomSlug = true;
+      reclaimedRetiredSlug = Boolean(retired);
     } else {
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        const candidate = generateShortlinkCode(attempt < 4 ? 6 : 7);
-        const existing = await getShortlinkRecord(env, candidate);
-        if (!existing) {
-          finalSlug = candidate;
-          break;
-        }
-      }
-      if (!finalSlug) {
-        finalSlug = generateShortlinkCode(8);
-      }
+      finalSlug = await generateFreshAvailableShortlinkSlug(env, 6);
     }
 
     const title = stripHeaderInjection(String(parsed.data.title || ''), 120);
@@ -4455,6 +4634,9 @@ async function handleApiRequest(
     };
 
     await saveShortlinkRecord(env, record);
+    if (reclaimedRetiredSlug) {
+      await clearRetiredShortlinkSlug(env, finalSlug);
+    }
 
     return jsonResponse(
       {
@@ -4522,12 +4704,15 @@ async function handleApiRequest(
         );
       }
       if (cleanNextSlug !== oldSlug) {
-        const conflict = await getShortlinkRecord(env, cleanNextSlug);
-        if (conflict) {
+        const [conflict, retired] = await Promise.all([
+          getShortlinkRecord(env, cleanNextSlug),
+          getRetiredShortlinkRecord(env, cleanNextSlug),
+        ]);
+        if (conflict || (retired && !canReclaimRetiredSlug(retired, existing.ownerUser))) {
           return jsonResponse(
             {
               ok: false,
-              error: `Slug "${cleanNextSlug}" sudah dipakai. Silakan pilih slug lain.`,
+              error: `Slug "${cleanNextSlug}" tidak tersedia. Silakan pilih slug lain.`,
             },
             409
           );
@@ -4578,7 +4763,7 @@ async function handleApiRequest(
       return jsonResponse(
         {
           ok: false,
-          error: `Slug "${finalSlug}" sudah dipakai. Silakan pilih slug lain.`,
+          error: `Slug "${finalSlug}" tidak tersedia. Silakan pilih slug lain.`,
         },
         409
       );
@@ -4629,7 +4814,12 @@ async function handleApiRequest(
       if (!authCheck.ok) return authCheck.response;
     }
 
-    const result = await deleteShortlinkRecord(env, slug, effectiveOwner);
+    const result = await deleteShortlinkRecord(
+      env,
+      slug,
+      effectiveOwner,
+      mode === 'recycle' ? 'recycled' : 'deleted'
+    );
     const ownerUser = effectiveOwner;
     if (result.forbidden) {
       return jsonResponse(
@@ -4737,17 +4927,36 @@ async function handleApiRequest(
         await hardDeleteRecycleBinItem(env, ownerUser, itemId);
         return jsonResponse({ ok: false, error: 'URL shortlink tidak valid untuk dipulihkan.' }, 400);
       }
-      let targetSlug = sanitizeShortlinkSlugInput(String(rawPayload.slug || '')) || generateShortlinkCode(6);
-      const conflict = await getShortlinkRecord(env, targetSlug);
-      if (conflict) {
-        targetSlug = generateShortlinkCode(7);
+      const candidateSlug = sanitizeShortlinkSlugInput(String(rawPayload.slug || ''));
+      let targetSlug = candidateSlug || (await generateFreshAvailableShortlinkSlug(env, 6));
+      let replacedSlugDueToConflict = !candidateSlug;
+      if (candidateSlug) {
+        const [conflict, retired] = await Promise.all([
+          getShortlinkRecord(env, targetSlug),
+          getRetiredShortlinkRecord(env, targetSlug),
+        ]);
+        if (retired?.reason === 'admin_takedown') {
+          await hardDeleteRecycleBinItem(env, ownerUser, itemId);
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                'Shortlink ini telah dinonaktifkan oleh moderasi dan tidak dapat dipulihkan.',
+            },
+            403
+          );
+        }
+        if (conflict || (retired && !canReclaimRetiredSlug(retired, ownerUser))) {
+          targetSlug = await generateFreshAvailableShortlinkSlug(env, 7);
+          replacedSlugDueToConflict = true;
+        }
       }
       const restored: ShortlinkRecord = {
         slug: targetSlug,
         ownerUser,
         title: stripHeaderInjection(String(rawPayload.title || ''), 120),
         targetUrl: safeTarget,
-        isCustomSlug: Boolean(rawPayload.isCustomSlug && !conflict),
+        isCustomSlug: Boolean(rawPayload.isCustomSlug && !replacedSlugDueToConflict),
         clicks: Math.max(0, Number(rawPayload.clicks) || 0),
         createdAt:
           typeof rawPayload.createdAt === 'string' && rawPayload.createdAt
@@ -4758,6 +4967,7 @@ async function handleApiRequest(
         pathMode: resolveShortlinkPathMode(rawPayload.pathMode, 'root'),
       };
       await saveShortlinkRecord(env, restored);
+      await clearRetiredShortlinkSlug(env, restored.slug);
       await hardDeleteRecycleBinItem(env, ownerUser, itemId);
       return jsonResponse({
         ok: true,

@@ -31,8 +31,8 @@ export interface ChangelogServiceRelease {
   highlights: ChangelogItem[];
 }
 
-export const CHANGELOG_VERSION = 'v0.9.5-dev';
-export const CHANGELOG_RELEASE_DATE = '2026-12-01';
+export const CHANGELOG_VERSION = 'v0.9.6-dev';
+export const CHANGELOG_RELEASE_DATE = '2026-12-05';
 
 export const CHANGELOG_STAGE_LABELS: Record<
   ChangelogReleaseStage,
@@ -75,6 +75,49 @@ export const CHANGELOG_CATEGORY_LABELS: Record<
 };
 
 export const CHANGELOG_RELEASES: readonly ChangelogServiceRelease[] = [
+  {
+    serviceId: 'vz-links',
+    affectedServices: ['vz-links'],
+    serviceName: 'VZ Links (imy.li)',
+    domains: ['imy.li', 'links.vz.gay'],
+    version: '0.9.6-dev',
+    stage: 'dev',
+    releaseDate: '2026-12-05',
+    codename: {
+      id: 'Perlindungan Anti-Reuse Slug (Tombstone Permanen)',
+      en: 'Permanent Anti-Reuse Slug Protection (Tombstones)',
+    },
+    summary: {
+      id: 'Menambahkan tabel tombstone permanen untuk setiap slug shortlink imy.li yang dihapus, dipindah ke Recycle Bin, diganti, atau dicabut Admin agar mencegah pembajakan tautan (link hijacking) dan menghindari penggunaan ulang kode acak.',
+      en: 'Adds permanent slug tombstones for deleted, recycled, renamed, and moderated imy.li shortlinks to prevent link hijacking and accidental random code reuse while keeping neutral HTTP 404 responses.',
+    },
+    highlights: [
+      {
+        id: 'shortlink-tombstone-anti-reuse',
+        category: 'privacy_security',
+        title: {
+          id: 'Tombstone Anti-Reuse Permanen & Generator Acak Bebas Bekas',
+          en: 'Permanent Anti-Reuse Tombstones & Reuse-Free Random Generator',
+        },
+        description: {
+          id: 'Menyimpan catatan slug nonaktif di Cloudflare D1 (retired_shortlink_slugs) dan fallback KV (short_retired:) tanpa menambah query pada rute redirect publik. Generator kode acak otomatis melewati seluruh slug aktif maupun bekas, dan respons 404/409 tetap netral tanpa membocorkan riwayat slug.',
+          en: 'Records retired slugs in Cloudflare D1 (retired_shortlink_slugs) and KV fallback (short_retired:) with zero extra reads on public redirects. The random slug generator skips all active and retired slugs, while HTTP 404/409 responses stay neutral.',
+        },
+      },
+      {
+        id: 'shortlink-owner-reclaim-and-takedown-lock',
+        category: 'privacy_security',
+        title: {
+          id: 'Hak Klaim Ulang Pemilik Asli SSO & Penguncian Mutlak Moderasi',
+          en: 'Verified Original Owner Reclaim & Permanent Moderation Lock',
+        },
+        description: {
+          id: 'Pemilik akun SSO terverifikasi tetap dapat memulihkan dari Recycle Bin atau memakai ulang custom slug bekas miliknya sendiri, sementara pengguna lain dan tamu diblokir permanen. Slug yang dicabut melalui moderasi Admin dikunci permanen untuk semua pihak.',
+          en: 'Verified original SSO owners can still restore from Recycle Bin or reclaim their own retired custom slugs, while other accounts and anonymous guests are permanently blocked. Admin-moderated takedown slugs are permanently locked for everyone.',
+        },
+      },
+    ],
+  },
   {
     serviceId: 'vz-links',
     affectedServices: ['vz-links', 'vz-mail'],

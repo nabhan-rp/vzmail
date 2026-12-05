@@ -1,8 +1,20 @@
 # Changelog (Pengembangan Prarilis)
 
-Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.5-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
+Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.6-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
 
 Format ini mengikuti prinsip [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/spec/v2.0.0.html) prarilis. Versi web publik tersedia di [`/changelog`](https://mail.vz.gay/changelog) dan [`https://links.vz.gay/changelog`](https://links.vz.gay/changelog).
+
+---
+
+## VZ Links (`imy.li`) — `v0.9.6-dev` (2026-12-05)
+
+**Tahap:** Pengembangan (`dev`)  
+**Domain:** `imy.li` · `links.vz.gay`  
+**Tonggak:** Perlindungan Anti-Reuse Slug (*Tombstone* Permanen)
+
+### Added & Security
+- **Tabel *Tombstone* `retired_shortlink_slugs` (D1 + Fallback KV `short_retired:`):** Setiap shortlink yang dihapus permanen, dipindahkan ke Recycle Bin 14 hari, diganti slug-nya (`oldSlugAction = 'disable'`), dihapus tamu, atau dicabut moderasi Admin langsung dicatat agar tidak bisa diambil ulang oleh orang lain maupun ter-generate ulang secara acak, tanpa menambah *query* pada rute redirect publik.
+- **Klaim Ulang Terverifikasi Pemilik Asli & Penguncian Moderasi:** Pemilik akun SSO terverifikasi tetap dapat memulihkan atau memakai ulang *custom slug* bekas miliknya sendiri, sementara seluruh pengguna lain & tamu menerima respons `409 Conflict` netral dan slug hasil *admin takedown* terkunci permanen untuk semua pihak.
 
 ---
 

@@ -34,6 +34,7 @@ import {
   buildShortlinkDisplayUrl,
   buildShortlinkFullUrl,
   buildShortlinkNotFoundHtml,
+  canReclaimRetiredSlug,
   detectRawImageMime,
   detectValidatedAvatarMime,
   extractRootShortlinkSlug,
@@ -52,6 +53,8 @@ import {
   type BioWorkspaceData,
   type RecycleBinItemType,
   type RecycleBinRecord,
+  type RetiredShortlinkReason,
+  type RetiredShortlinkRecord,
   type ShortlinkPathMode,
   type ShortlinkRecord,
 } from './src/utils/linksModel.ts';
@@ -143,6 +146,7 @@ const lastLocalInboundMeta: Map<string, { receivedAt: string; fromDomain: string
 const localEphemeralAttachments: Map<string, StoredEphemeralAttachment> = new Map();
 const outboundQuotaCounter: Map<string, { date: string; count: number }> = new Map();
 const localShortlinks: Map<string, ShortlinkRecord> = new Map();
+const localRetiredShortlinks: Map<string, RetiredShortlinkRecord> = new Map();
 const localMailBlocklists: Map<string, MailBlockRule[]> = new Map();
 const localAbuseReports: Map<string, AbuseReportRecord> = new Map();
 const localReportRateLimit: Map<string, { hourBucket: string; count: number }> = new Map();
@@ -154,6 +158,32 @@ const localBioAvatars: Map<
 const localRecycleBin: Map<string, RecycleBinRecord> = new Map();
 const localBioDeleteCooldowns: Map<string, { deletedAt: string; unlockAt: string }> = new Map();
 const localShortlinkOriginBurst: Map<string, { minute: number; count: number }> = new Map();
+
+function recordLocalRetiredSlug(
+  slug: string,
+  ownerUser: string | null,
+  reason: RetiredShortlinkReason
+): void {
+  const existing = localRetiredShortlinks.get(slug);
+  const keepTakedown = existing?.reason === 'admin_takedown' && reason !== 'admin_takedown';
+  localRetiredShortlinks.set(slug, {
+    slug,
+    ownerUser: keepTakedown || reason === 'admin_takedown' ? null : ownerUser,
+    reason: keepTakedown ? 'admin_takedown' : reason,
+    retiredAt: new Date().toISOString(),
+  });
+}
+
+function generateFreshLocalShortlinkSlug(startLength: 6 | 7 = 6): string {
+  const lengths = startLength === 6 ? [6, 6, 6, 6, 7, 7, 7, 8, 8] : [7, 7, 7, 8, 8, 8];
+  for (const len of lengths) {
+    const candidate = generateShortlinkCode(len);
+    if (!localShortlinks.has(candidate) && !localRetiredShortlinks.has(candidate)) {
+      return candidate;
+    }
+  }
+  return generateShortlinkCode(9);
+}
 
 function checkLocalShortlinkOriginBurstLimit(clientIp: string): boolean {
   const ip = (clientIp || 'unknown').trim().slice(0, 64);
@@ -1198,6 +1228,7 @@ async function startServer() {
     let ownerUser: string | null = requestedOwnerUser;
 
     let hasVerifiedAuth0Sso = false;
+    let verifiedReclaimOwner: string | null = null;
     const rawAuthHeader = (req.header('authorization') || '').trim();
     const hasBearerHeader = /^bearer\s+/i.test(rawAuthHeader);
     const ecosystemAuthOptions = {
@@ -1220,6 +1251,9 @@ async function startServer() {
       if (!ownerUser && verifiedAuth.user?.canonicalUsername) {
         ownerUser = verifiedAuth.user.canonicalUsername;
       }
+      if (hasVerifiedAuth0Sso || verifiedAuth.mode === 'local_dev_fallback') {
+        verifiedReclaimOwner = verifiedAuth.user?.canonicalUsername || ownerUser;
+      }
     } else if (hasBearerHeader) {
       const authResult = await authenticateRequest(req, ecosystemAuthOptions);
       if (authResult.ok) {
@@ -1229,6 +1263,9 @@ async function startServer() {
           authResult.mode === 'relay_token';
         if (!ownerUser && authResult.user?.canonicalUsername) {
           ownerUser = authResult.user.canonicalUsername;
+        }
+        if (hasVerifiedAuth0Sso || authResult.mode === 'local_dev_fallback') {
+          verifiedReclaimOwner = authResult.user?.canonicalUsername || ownerUser;
         }
       }
     }
@@ -1323,6 +1360,7 @@ async function startServer() {
     const rawCustom = String(req.body?.customSlug ?? req.body?.slug ?? '').trim();
     let finalSlug = '';
     let isCustomSlug = false;
+    let reclaimedRetiredSlug = false;
 
     if (rawCustom) {
       const cleanCustom = sanitizeShortlinkSlugInput(rawCustom);
@@ -1334,24 +1372,22 @@ async function startServer() {
         });
         return;
       }
-      if (localShortlinks.has(cleanCustom)) {
+      const retired = localRetiredShortlinks.get(cleanCustom) || null;
+      if (
+        localShortlinks.has(cleanCustom) ||
+        (retired && !canReclaimRetiredSlug(retired, verifiedReclaimOwner))
+      ) {
         res.status(409).json({
           ok: false,
-          error: `Slug "${cleanCustom}" sudah dipakai. Pilih slug lain atau kosongkan untuk kode acak.`,
+          error: `Slug "${cleanCustom}" tidak tersedia. Pilih slug lain atau kosongkan untuk kode acak.`,
         });
         return;
       }
       finalSlug = cleanCustom;
       isCustomSlug = true;
+      reclaimedRetiredSlug = Boolean(retired);
     } else {
-      for (let i = 0; i < 6; i += 1) {
-        const candidate = generateShortlinkCode(i < 4 ? 6 : 7);
-        if (!localShortlinks.has(candidate)) {
-          finalSlug = candidate;
-          break;
-        }
-      }
-      if (!finalSlug) finalSlug = generateShortlinkCode(8);
+      finalSlug = generateFreshLocalShortlinkSlug(6);
     }
 
     const title = stripHeaderInjection(String(req.body?.title || ''), 120);
@@ -1368,6 +1404,9 @@ async function startServer() {
       pathMode: 'root',
     };
     localShortlinks.set(finalSlug, record);
+    if (reclaimedRetiredSlug) {
+      localRetiredShortlinks.delete(finalSlug);
+    }
     res.status(201).json({
       ok: true,
       storageEngine: 'local-dev-memory',
@@ -1416,12 +1455,18 @@ async function startServer() {
         });
         return;
       }
-      if (cleanNextSlug !== oldSlug && localShortlinks.has(cleanNextSlug)) {
-        res.status(409).json({
-          ok: false,
-          error: `Slug "${cleanNextSlug}" sudah dipakai. Silakan pilih slug lain.`,
-        });
-        return;
+      if (cleanNextSlug !== oldSlug) {
+        const retired = localRetiredShortlinks.get(cleanNextSlug) || null;
+        if (
+          localShortlinks.has(cleanNextSlug) ||
+          (retired && !canReclaimRetiredSlug(retired, existing.ownerUser))
+        ) {
+          res.status(409).json({
+            ok: false,
+            error: `Slug "${cleanNextSlug}" tidak tersedia. Silakan pilih slug lain.`,
+          });
+          return;
+        }
       }
       finalSlug = cleanNextSlug;
     }
@@ -1487,7 +1532,9 @@ async function startServer() {
         localShortlinks.set(oldSlug, aliasRecord);
       } else {
         localShortlinks.delete(oldSlug);
+        recordLocalRetiredSlug(oldSlug, existing.ownerUser, 'renamed');
       }
+      localRetiredShortlinks.delete(finalSlug);
     }
 
     localShortlinks.set(finalSlug, updatedRecord);
@@ -1523,6 +1570,9 @@ async function startServer() {
       return;
     }
     const deleted = localShortlinks.delete(slug);
+    if (deleted && existing) {
+      recordLocalRetiredSlug(slug, existing.ownerUser, mode === 'recycle' ? 'recycled' : 'deleted');
+    }
     let recycleId: string | null = null;
     if (deleted && existing && mode === 'recycle' && ownerUser) {
       pruneExpiredLocalRecycleBin();
@@ -1622,16 +1672,34 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'URL shortlink tidak valid.' });
         return;
       }
-      let targetSlug =
-        sanitizeShortlinkSlugInput(String(rawPayload.slug || '')) || generateShortlinkCode(6);
-      const conflict = localShortlinks.has(targetSlug);
-      if (conflict) targetSlug = generateShortlinkCode(7);
+      const candidateSlug = sanitizeShortlinkSlugInput(String(rawPayload.slug || ''));
+      let targetSlug = candidateSlug || generateFreshLocalShortlinkSlug(6);
+      let replacedSlugDueToConflict = !candidateSlug;
+      if (candidateSlug) {
+        const retired = localRetiredShortlinks.get(targetSlug) || null;
+        if (retired?.reason === 'admin_takedown') {
+          localRecycleBin.delete(id);
+          res.status(403).json({
+            ok: false,
+            error:
+              'Shortlink ini telah dinonaktifkan oleh moderasi dan tidak dapat dipulihkan.',
+          });
+          return;
+        }
+        if (
+          localShortlinks.has(targetSlug) ||
+          (retired && !canReclaimRetiredSlug(retired, ownerUser))
+        ) {
+          targetSlug = generateFreshLocalShortlinkSlug(7);
+          replacedSlugDueToConflict = true;
+        }
+      }
       const restored: ShortlinkRecord = {
         slug: targetSlug,
         ownerUser,
         title: stripHeaderInjection(String(rawPayload.title || ''), 120),
         targetUrl: safeTarget,
-        isCustomSlug: Boolean(rawPayload.isCustomSlug && !conflict),
+        isCustomSlug: Boolean(rawPayload.isCustomSlug && !replacedSlugDueToConflict),
         clicks: Math.max(0, Number(rawPayload.clicks) || 0),
         createdAt:
           typeof rawPayload.createdAt === 'string' && rawPayload.createdAt
@@ -1639,8 +1707,10 @@ async function startServer() {
             : new Date().toISOString(),
         lastClickedAt:
           typeof rawPayload.lastClickedAt === 'string' ? rawPayload.lastClickedAt : null,
+        pathMode: resolveShortlinkPathMode(rawPayload.pathMode, 'root'),
       };
       localShortlinks.set(restored.slug, restored);
+      localRetiredShortlinks.delete(restored.slug);
       localRecycleBin.delete(id);
       res.json({ ok: true, itemType: 'shortlink', restoredSlug: restored.slug, record: restored });
       return;
@@ -2409,9 +2479,12 @@ async function startServer() {
     let shortlinkDisabled = false;
     if (req.body?.action === 'disable_shortlink' && existing.service === 'vz_links_shortlink') {
       const slug = sanitizeShortlinkSlugInput(existing.targetValue);
-      if (slug && localShortlinks.has(slug)) {
-        localShortlinks.delete(slug);
-        shortlinkDisabled = true;
+      if (slug) {
+        if (localShortlinks.has(slug)) {
+          localShortlinks.delete(slug);
+          shortlinkDisabled = true;
+        }
+        recordLocalRetiredSlug(slug, null, 'admin_takedown');
       }
       if (!nextStatus) nextStatus = 'resolved';
     }

@@ -502,6 +502,37 @@ export interface ShortlinkRecord {
   pathMode?: ShortlinkPathMode;
 }
 
+export type RetiredShortlinkReason =
+  | 'deleted'
+  | 'recycled'
+  | 'renamed'
+  | 'admin_takedown';
+
+export interface RetiredShortlinkRecord {
+  slug: string;
+  ownerUser: string | null;
+  reason: RetiredShortlinkReason;
+  retiredAt: string;
+}
+
+/**
+ * Determines whether a verified SSO account may reclaim a previously retired shortlink slug.
+ * - Admin moderation takedowns are permanently locked for everyone (including the former owner).
+ * - Other retired slugs (deleted, recycled, renamed) may only be reclaimed by the verified original SSO owner.
+ * - Anonymous/guest-deleted slugs (ownerUser === null) and slugs belonging to other accounts are permanently blocked.
+ */
+export function canReclaimRetiredSlug(
+  retired: RetiredShortlinkRecord | null | undefined,
+  verifiedOwnerUser: string | null
+): boolean {
+  if (!retired) return true;
+  if (retired.reason === 'admin_takedown') return false;
+  if (verifiedOwnerUser && retired.ownerUser && verifiedOwnerUser === retired.ownerUser) {
+    return true;
+  }
+  return false;
+}
+
 export function resolveShortlinkPathMode(
   raw: unknown,
   defaultMode: ShortlinkPathMode = 'root'
