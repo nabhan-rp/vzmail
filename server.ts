@@ -135,7 +135,9 @@ interface StoredEphemeralAttachment {
 }
 
 const MAX_QUEUE_PACKETS = 500;
-const MAX_EMAIL_BODY_CHARS = 64 * 1024;
+const MAX_EMAIL_BODY_CHARS = 512 * 1024;
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+const MAX_RAW_EMAIL_SCAN_BYTES = 1024 * 1024;
 const DAILY_OUTBOUND_LIMIT = 25;
 
 // Ephemeral in-memory local dev buffer (Zero permanent retention: purged immediately upon client ACK)
@@ -331,7 +333,7 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '1mb' }));
 
   const SAFE_STORED_AVATAR_MIMES = new Set([
     'image/avif',
@@ -467,6 +469,17 @@ async function startServer() {
         ),
         vzEcosystemSsoCrossAppEnabled: true,
         vzEcosystemAuth0ClientCount: ecosystemClientIds.length,
+      },
+      workersPaidOptimizations: {
+        cpuLimitMs: 30_000,
+        edgeCacheEnabled: false,
+        shortlinkEdgeCacheTtlSeconds: 300,
+        bioEdgeCacheTtlSeconds: 60,
+        cronMaintenanceEnabled: false,
+        maxEmailBodyChars: MAX_EMAIL_BODY_CHARS,
+        maxJsonBodyBytes: MAX_JSON_BODY_BYTES,
+        maxRawEmailScanBytes: MAX_RAW_EMAIL_SCAN_BYTES,
+        dailyOutboundLimit: DAILY_OUTBOUND_LIMIT,
       },
       pendingInMemoryPackets: ephemeralQueue.size,
       timestamp: new Date().toISOString(),

@@ -537,11 +537,141 @@ export interface EphemeralMailPacket {
 
 const TRANSIT_TTL_SECONDS = 72 * 3600;
 const QUOTA_TTL_SECONDS = 36 * 3600;
-const MAX_JSON_BODY_BYTES = 256 * 1024; // 256 KB max API JSON request payload
-const MAX_EMAIL_BODY_CHARS = 64 * 1024; // 64 KB stored text cap per transit packet
-const MAX_RAW_EMAIL_SCAN_BYTES = 256 * 1024; // Bound stream read to protect 128 MB isolate memory
+const WORKER_CPU_LIMIT_MS = 30_000; // Cloudflare Workers Paid 30s CPU ceiling
+const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MB API JSON headroom for 512 KB email body + metadata/escaping
+const MAX_EMAIL_BODY_CHARS = 512 * 1024; // 512 KB stored text cap per transit packet
+const MAX_RAW_EMAIL_SCAN_BYTES = 1024 * 1024; // 1 MB minimum MIME stream scan headroom
 const MAX_INBOUND_REJECT_BYTES = 10 * 1024 * 1024; // Reject >10 MB raw inbound messages cleanly
 const MAX_PACKETS_PER_PULL = 50;
+
+// Cloudflare Edge Cache (`caches.default`) + bounded in-isolate hot cache
+// with instant invalidation on every write/update/delete/takedown mutation.
+const SHORTLINK_EDGE_CACHE_TTL_SECONDS = 300;
+const SHORTLINK_ISOLATE_CACHE_TTL_MS = 15_000;
+const SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES = 500;
+const BIO_EDGE_CACHE_TTL_SECONDS = 60;
+const BIO_ISOLATE_CACHE_TTL_MS = 10_000;
+const BIO_ISOLATE_CACHE_MAX_ENTRIES = 200;
+const CRON_R2_EPHEMERAL_MAX_SCAN = 500;
+
+interface IsolateCacheEntry<T> {
+  value: T;
+  expiresAtMs: number;
+}
+
+const shortlinkIsolateCache = new Map<string, IsolateCacheEntry<ShortlinkRecord>>();
+const bioIsolateCache = new Map<string, IsolateCacheEntry<BioWorkspaceData>>();
+
+function getDefaultEdgeCache(): Cache | null {
+  try {
+    const storage = (globalThis as unknown as { caches?: { default?: Cache } }).caches;
+    return storage?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function setBoundedIsolateCache<T>(
+  map: Map<string, IsolateCacheEntry<T>>,
+  key: string,
+  value: T,
+  ttlMs: number,
+  maxEntries: number
+): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (typeof oldestKey === 'string') {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, { value, expiresAtMs: Date.now() + ttlMs });
+}
+
+function getBoundedIsolateCache<T>(
+  map: Map<string, IsolateCacheEntry<T>>,
+  key: string
+): T | null {
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (entry.expiresAtMs <= Date.now()) {
+    map.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function buildShortlinkEdgeCacheUrl(slug: string): string {
+  return `https://edge-cache.vz.internal/v1/shortlink/${encodeURIComponent(slug)}`;
+}
+
+function buildBioEdgeCacheUrl(username: string): string {
+  return `https://edge-cache.vz.internal/v1/bio/${encodeURIComponent(username)}`;
+}
+
+async function readEdgeCacheJson<T>(cacheUrl: string): Promise<T | null> {
+  const edgeCache = getDefaultEdgeCache();
+  if (!edgeCache) return null;
+  try {
+    const matched = await edgeCache.match(new Request(cacheUrl, { method: 'GET' }));
+    if (!matched || !matched.ok) return null;
+    return (await matched.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeEdgeCacheJson(
+  cacheUrl: string,
+  payload: unknown,
+  ttlSeconds: number,
+  ctx?: ExecutionContext
+): void {
+  const edgeCache = getDefaultEdgeCache();
+  if (!edgeCache) return;
+  const putTask = edgeCache
+    .put(
+      new Request(cacheUrl, { method: 'GET' }),
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': `public, max-age=${ttlSeconds}`,
+        },
+      })
+    )
+    .catch(() => {
+      // Non-fatal edge cache write failure
+    });
+  if (ctx) {
+    ctx.waitUntil(putTask);
+  }
+}
+
+async function invalidateShortlinkEdgeCache(slug: string): Promise<void> {
+  if (!slug) return;
+  shortlinkIsolateCache.delete(slug);
+  const edgeCache = getDefaultEdgeCache();
+  if (!edgeCache) return;
+  try {
+    await edgeCache.delete(new Request(buildShortlinkEdgeCacheUrl(slug), { method: 'GET' }));
+  } catch {
+    // Non-fatal edge cache delete failure
+  }
+}
+
+async function invalidateBioEdgeCache(username: string): Promise<void> {
+  if (!username) return;
+  bioIsolateCache.delete(username);
+  const edgeCache = getDefaultEdgeCache();
+  if (!edgeCache) return;
+  try {
+    await edgeCache.delete(new Request(buildBioEdgeCacheUrl(username), { method: 'GET' }));
+  } catch {
+    // Non-fatal edge cache delete failure
+  }
+}
 
 function buildAppCsp(auth0Domain?: string): string {
   const authOrigins = new Set<string>([
@@ -1402,7 +1532,31 @@ function parseKvShortlinkRecord(slug: string, raw: string | null): ShortlinkReco
   };
 }
 
-async function getShortlinkRecord(env: WorkerEnv, slug: string): Promise<ShortlinkRecord | null> {
+async function getShortlinkRecord(
+  env: WorkerEnv,
+  slug: string,
+  options?: { useEdgeCache?: boolean; ctx?: ExecutionContext }
+): Promise<ShortlinkRecord | null> {
+  const useEdgeCache = Boolean(options?.useEdgeCache);
+  if (useEdgeCache) {
+    const isolateHit = getBoundedIsolateCache(shortlinkIsolateCache, slug);
+    if (isolateHit) {
+      return isolateHit;
+    }
+    const edgeHit = await readEdgeCacheJson<ShortlinkRecord>(buildShortlinkEdgeCacheUrl(slug));
+    if (edgeHit && typeof edgeHit.targetUrl === 'string' && edgeHit.slug === slug) {
+      setBoundedIsolateCache(
+        shortlinkIsolateCache,
+        slug,
+        edgeHit,
+        SHORTLINK_ISOLATE_CACHE_TTL_MS,
+        SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES
+      );
+      return edgeHit;
+    }
+  }
+
+  let found: ShortlinkRecord | null = null;
   if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
     try {
       const row = await env.LINKS_DB.prepare(
@@ -1421,7 +1575,7 @@ async function getShortlinkRecord(env: WorkerEnv, slug: string): Promise<Shortli
           path_mode?: string | null;
         }>();
       if (row) {
-        return {
+        found = {
           slug: row.slug,
           ownerUser: row.owner_user || null,
           title: row.title || '',
@@ -1437,11 +1591,26 @@ async function getShortlinkRecord(env: WorkerEnv, slug: string): Promise<Shortli
       logError('d1_get_shortlink_failed', err, { slug });
     }
   }
-  if (env.LINKS_KV) {
+  if (!found && env.LINKS_KV) {
     const raw = await env.LINKS_KV.get(`short:${slug}`, 'text');
-    return parseKvShortlinkRecord(slug, raw);
+    found = parseKvShortlinkRecord(slug, raw);
   }
-  return null;
+  if (found && useEdgeCache) {
+    setBoundedIsolateCache(
+      shortlinkIsolateCache,
+      slug,
+      found,
+      SHORTLINK_ISOLATE_CACHE_TTL_MS,
+      SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES
+    );
+    writeEdgeCacheJson(
+      buildShortlinkEdgeCacheUrl(slug),
+      found,
+      SHORTLINK_EDGE_CACHE_TTL_SECONDS,
+      options?.ctx
+    );
+  }
+  return found;
 }
 
 async function listShortlinksByOwner(env: WorkerEnv, ownerUser: string): Promise<ShortlinkRecord[]> {
@@ -1527,6 +1696,7 @@ async function saveShortlinkRecord(env: WorkerEnv, record: ShortlinkRecord): Pro
           effectivePathMode
         )
         .run();
+      await invalidateShortlinkEdgeCache(normalizedRecord.slug);
       return;
     } catch (err) {
       logError('d1_save_shortlink_failed', err, { slug: normalizedRecord.slug });
@@ -1544,6 +1714,7 @@ async function saveShortlinkRecord(env: WorkerEnv, record: ShortlinkRecord): Pro
       await env.LINKS_KV.put(`short_idx:${normalizedRecord.ownerUser}`, JSON.stringify(next));
     }
   }
+  await invalidateShortlinkEdgeCache(normalizedRecord.slug);
 }
 
 async function updateShortlinkRecord(
@@ -1713,6 +1884,11 @@ async function updateShortlinkRecord(
     }
   }
 
+  await invalidateShortlinkEdgeCache(existing.slug);
+  if (slugChanged) {
+    await invalidateShortlinkEdgeCache(updatedRecord.slug);
+  }
+
   return { ok: true, record: updatedRecord, aliasRecord };
 }
 
@@ -1749,6 +1925,7 @@ async function deleteShortlinkRecord(
     }
   }
   await recordRetiredShortlinkSlug(env, slug, existing.ownerUser, retireReason);
+  await invalidateShortlinkEdgeCache(slug);
   return { deleted: true, record: existing };
 }
 
@@ -1780,6 +1957,7 @@ async function forceDeleteShortlinkByAdmin(
   }
   // Permanently lock moderated slugs against reuse even if already deleted or in Recycle Bin
   await recordRetiredShortlinkSlug(env, slug, null, 'admin_takedown');
+  await invalidateShortlinkEdgeCache(slug);
   return { deleted: Boolean(existing), slug };
 }
 
@@ -2388,8 +2566,29 @@ async function incrementShortlinkClick(env: WorkerEnv, slug: string): Promise<vo
 
 async function getBioWorkspaceFromStorage(
   env: WorkerEnv,
-  username: string
+  username: string,
+  options?: { useEdgeCache?: boolean; ctx?: ExecutionContext }
 ): Promise<BioWorkspaceData | null> {
+  const useEdgeCache = Boolean(options?.useEdgeCache);
+  if (useEdgeCache) {
+    const isolateHit = getBoundedIsolateCache(bioIsolateCache, username);
+    if (isolateHit) {
+      return isolateHit;
+    }
+    const edgeHit = await readEdgeCacheJson<BioWorkspaceData>(buildBioEdgeCacheUrl(username));
+    if (edgeHit && typeof edgeHit === 'object' && Array.isArray(edgeHit.pages)) {
+      setBoundedIsolateCache(
+        bioIsolateCache,
+        username,
+        edgeHit,
+        BIO_ISOLATE_CACHE_TTL_MS,
+        BIO_ISOLATE_CACHE_MAX_ENTRIES
+      );
+      return edgeHit;
+    }
+  }
+
+  let workspace: BioWorkspaceData | null = null;
   if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
     try {
       const profile = await env.LINKS_DB.prepare(
@@ -2410,38 +2609,39 @@ async function getBioWorkspaceFromStorage(
         }>();
 
       if (profile) {
-        const pagesRes = await env.LINKS_DB.prepare(
-          'SELECT id, page_slug, title, description, avatar_url, theme_id, button_style, show_socials, is_published, qr_design_json, updated_at FROM bio_pages WHERE username = ? ORDER BY CASE WHEN page_slug = "" THEN 0 ELSE 1 END, page_slug ASC'
-        )
-          .bind(username)
-          .all<{
-            id: string;
-            page_slug: string;
-            title: string;
-            description: string;
-            avatar_url?: string;
-            theme_id: string;
-            button_style: string;
-            show_socials: number;
-            is_published: number;
-            qr_design_json?: string;
-            updated_at: string;
-          }>();
-
-        const linksRes = await env.LINKS_DB.prepare(
-          'SELECT id, page_id, title, subtitle, url, sort_order, enabled, clicks FROM bio_links WHERE username = ? ORDER BY sort_order ASC'
-        )
-          .bind(username)
-          .all<{
-            id: string;
-            page_id: string;
-            title: string;
-            subtitle: string;
-            url: string;
-            sort_order: number;
-            enabled: number;
-            clicks: number;
-          }>();
+        const [pagesRes, linksRes] = await Promise.all([
+          env.LINKS_DB.prepare(
+            'SELECT id, page_slug, title, description, avatar_url, theme_id, button_style, show_socials, is_published, qr_design_json, updated_at FROM bio_pages WHERE username = ? ORDER BY CASE WHEN page_slug = "" THEN 0 ELSE 1 END, page_slug ASC'
+          )
+            .bind(username)
+            .all<{
+              id: string;
+              page_slug: string;
+              title: string;
+              description: string;
+              avatar_url?: string;
+              theme_id: string;
+              button_style: string;
+              show_socials: number;
+              is_published: number;
+              qr_design_json?: string;
+              updated_at: string;
+            }>(),
+          env.LINKS_DB.prepare(
+            'SELECT id, page_id, title, subtitle, url, sort_order, enabled, clicks FROM bio_links WHERE username = ? ORDER BY sort_order ASC'
+          )
+            .bind(username)
+            .all<{
+              id: string;
+              page_id: string;
+              title: string;
+              subtitle: string;
+              url: string;
+              sort_order: number;
+              enabled: number;
+              clicks: number;
+            }>(),
+        ]);
 
         const linksByPage = new Map<string, BioLinkItem[]>();
         for (const l of linksRes.results || []) {
@@ -2498,7 +2698,7 @@ async function getBioWorkspaceFromStorage(
           };
         });
 
-        return {
+        workspace = {
           username: profile.username,
           displayName: profile.display_name || username,
           headline: profile.headline || '',
@@ -2518,10 +2718,10 @@ async function getBioWorkspaceFromStorage(
     }
   }
 
-  if (env.LINKS_KV) {
+  if (!workspace && env.LINKS_KV) {
     const raw = await env.LINKS_KV.get<BioWorkspaceData>(`bio:${username}`, 'json');
     if (raw && typeof raw === 'object' && Array.isArray(raw.pages)) {
-      return {
+      workspace = {
         ...raw,
         username,
         indexingMode: sanitizeBioIndexingMode(raw.indexingMode),
@@ -2532,7 +2732,23 @@ async function getBioWorkspaceFromStorage(
     }
   }
 
-  return null;
+  if (workspace && useEdgeCache) {
+    setBoundedIsolateCache(
+      bioIsolateCache,
+      username,
+      workspace,
+      BIO_ISOLATE_CACHE_TTL_MS,
+      BIO_ISOLATE_CACHE_MAX_ENTRIES
+    );
+    writeEdgeCacheJson(
+      buildBioEdgeCacheUrl(username),
+      workspace,
+      BIO_EDGE_CACHE_TTL_SECONDS,
+      options?.ctx
+    );
+  }
+
+  return workspace;
 }
 
 async function saveBioWorkspaceToStorage(
@@ -2615,6 +2831,7 @@ async function saveBioWorkspaceToStorage(
       }
 
       await env.LINKS_DB.batch(stmts);
+      await invalidateBioEdgeCache(sanitized.username);
       return sanitized;
     } catch (err) {
       logError('d1_save_bio_failed', err, { username: sanitized.username });
@@ -2626,6 +2843,7 @@ async function saveBioWorkspaceToStorage(
     await env.LINKS_KV.put(`bio:${sanitized.username}`, JSON.stringify(sanitized));
   }
 
+  await invalidateBioEdgeCache(sanitized.username);
   return sanitized;
 }
 
@@ -3013,6 +3231,8 @@ async function hardDeleteBioProfileAndSetCooldown(
     );
   }
 
+  await invalidateBioEdgeCache(username);
+
   return {
     active: true,
     deletedAt,
@@ -3021,16 +3241,104 @@ async function hardDeleteBioProfileAndSetCooldown(
   };
 }
 
-async function purgeExpiredRecycleBinD1(env: WorkerEnv): Promise<void> {
-  if (!env.LINKS_DB || !(await ensureLinksD1Schema(env))) return;
+async function purgeExpiredRecycleBinD1(env: WorkerEnv): Promise<number> {
+  if (!env.LINKS_DB || !(await ensureLinksD1Schema(env))) return 0;
   try {
     const nowIso = new Date().toISOString();
-    await env.LINKS_DB.prepare('DELETE FROM links_recycle_bin WHERE expires_at <= ?')
+    const res = await env.LINKS_DB.prepare('DELETE FROM links_recycle_bin WHERE expires_at <= ?')
       .bind(nowIso)
       .run();
+    return Number(res.meta?.changes) || 0;
   } catch (err) {
     logError('d1_purge_recycle_bin_failed', err);
+    return 0;
   }
+}
+
+async function purgeExpiredBioCooldownsD1(env: WorkerEnv): Promise<number> {
+  if (!env.LINKS_DB || !(await ensureLinksD1Schema(env))) return 0;
+  try {
+    const nowIso = new Date().toISOString();
+    const res = await env.LINKS_DB.prepare('DELETE FROM bio_delete_cooldowns WHERE unlock_at <= ?')
+      .bind(nowIso)
+      .run();
+    return Number(res.meta?.changes) || 0;
+  } catch (err) {
+    logError('d1_purge_bio_cooldowns_failed', err);
+    return 0;
+  }
+}
+
+async function purgeExpiredEphemeralR2Attachments(
+  env: WorkerEnv
+): Promise<{ scanned: number; deleted: number }> {
+  if (!env.LINKS_MEDIA_R2) {
+    return { scanned: 0, deleted: 0 };
+  }
+  const nowMs = Date.now();
+  let scanned = 0;
+  let deleted = 0;
+  let cursor: string | undefined;
+
+  try {
+    while (scanned < CRON_R2_EPHEMERAL_MAX_SCAN) {
+      const pageLimit = Math.min(100, CRON_R2_EPHEMERAL_MAX_SCAN - scanned);
+      const listed = await env.LINKS_MEDIA_R2.list({
+        prefix: 'mail-ephemeral/',
+        limit: pageLimit,
+        cursor,
+        include: ['customMetadata'],
+      });
+      if (!listed.objects || listed.objects.length === 0) break;
+
+      scanned += listed.objects.length;
+      const expiredKeys: string[] = [];
+
+      for (const obj of listed.objects) {
+        const metaExpires = obj.customMetadata?.expiresAt;
+        const metaExpMs = metaExpires ? Date.parse(metaExpires) : Number.NaN;
+        const uploadedMs = obj.uploaded instanceof Date ? obj.uploaded.getTime() : Number.NaN;
+        const isExpiredByMeta = Number.isFinite(metaExpMs) && metaExpMs <= nowMs;
+        const isExpiredByAge =
+          !Number.isFinite(metaExpMs) &&
+          Number.isFinite(uploadedMs) &&
+          uploadedMs + MAIL_ATTACHMENT_TTL_MS <= nowMs;
+
+        if (isExpiredByMeta || isExpiredByAge) {
+          expiredKeys.push(obj.key);
+        }
+      }
+
+      if (expiredKeys.length > 0) {
+        await env.LINKS_MEDIA_R2.delete(expiredKeys);
+        deleted += expiredKeys.length;
+      }
+
+      if (!listed.truncated || !listed.cursor) break;
+      cursor = listed.cursor;
+    }
+  } catch (err) {
+    logError('r2_cron_purge_ephemeral_failed', err, { scanned, deleted });
+  }
+
+  return { scanned, deleted };
+}
+
+async function runScheduledMaintenance(env: WorkerEnv, cron: string): Promise<void> {
+  const startedAt = Date.now();
+  const [purgedRecycleBinRows, purgedBioCooldownRows, r2Summary] = await Promise.all([
+    purgeExpiredRecycleBinD1(env),
+    purgeExpiredBioCooldownsD1(env),
+    purgeExpiredEphemeralR2Attachments(env),
+  ]);
+  logInfo('cron_maintenance_completed', {
+    cron,
+    purgedRecycleBinRows,
+    purgedBioCooldownRows,
+    scannedR2Ephemeral: r2Summary.scanned,
+    deletedR2Ephemeral: r2Summary.deleted,
+    durationMs: Date.now() - startedAt,
+  });
 }
 
 async function addItemToRecycleBin(
@@ -3055,7 +3363,6 @@ async function addItemToRecycleBin(
 
   if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
     try {
-      await purgeExpiredRecycleBinD1(env);
       await env.LINKS_DB.prepare(
         'INSERT INTO links_recycle_bin (id, owner_user, item_type, label, summary, payload_json, deleted_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       )
@@ -3093,15 +3400,15 @@ async function listRecycleBinItems(
   ownerUser: string
 ): Promise<RecycleBinRecord[]> {
   const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const merged = new Map<string, RecycleBinRecord>();
 
   if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
     try {
-      await purgeExpiredRecycleBinD1(env);
       const res = await env.LINKS_DB.prepare(
-        'SELECT id, owner_user, item_type, label, summary, payload_json, deleted_at, expires_at FROM links_recycle_bin WHERE owner_user = ? ORDER BY deleted_at DESC LIMIT 100'
+        'SELECT id, owner_user, item_type, label, summary, payload_json, deleted_at, expires_at FROM links_recycle_bin WHERE owner_user = ? AND expires_at > ? ORDER BY deleted_at DESC LIMIT 100'
       )
-        .bind(ownerUser)
+        .bind(ownerUser, nowIso)
         .all<{
           id: string;
           owner_user: string;
@@ -3338,6 +3645,17 @@ async function handleApiRequest(
         ),
         vzEcosystemSsoCrossAppEnabled: true,
         vzEcosystemAuth0ClientCount: resolveWorkerEcosystemAuth0ClientIds(env).length,
+      },
+      workersPaidOptimizations: {
+        cpuLimitMs: WORKER_CPU_LIMIT_MS,
+        edgeCacheEnabled: true,
+        shortlinkEdgeCacheTtlSeconds: SHORTLINK_EDGE_CACHE_TTL_SECONDS,
+        bioEdgeCacheTtlSeconds: BIO_EDGE_CACHE_TTL_SECONDS,
+        cronMaintenanceEnabled: true,
+        maxEmailBodyChars: MAX_EMAIL_BODY_CHARS,
+        maxJsonBodyBytes: MAX_JSON_BODY_BYTES,
+        maxRawEmailScanBytes: MAX_RAW_EMAIL_SCAN_BYTES,
+        dailyOutboundLimit: getDailyLimit(env),
       },
       timestamp: new Date().toISOString(),
     });
@@ -5132,8 +5450,10 @@ async function handleApiRequest(
     const rawUser = decodeURIComponent(url.pathname.replace('/api/links/bio/', '').split('/')[0] || '');
     const username = sanitizeHandle(rawUser);
     const reserved = checkReservedUsername(username);
+    const bypassCache =
+      Boolean(request.headers.get('Authorization')) || url.searchParams.get('fresh') === '1';
     const [data, cooldown] = await Promise.all([
-      getBioWorkspaceFromStorage(env, username),
+      getBioWorkspaceFromStorage(env, username, { useEdgeCache: !bypassCache, ctx }),
       getBioDeleteCooldown(env, username),
     ]);
     return jsonResponse({
@@ -5380,6 +5700,7 @@ async function handleApiRequest(
         finalBytes,
         finalMime
       );
+      await invalidateBioEdgeCache(username);
       const version = Date.now().toString(36);
       const avatarPath = pageSlug
         ? `/api/links/avatar/${encodeURIComponent(username)}/${encodeURIComponent(pageSlug)}?v=${version}`
@@ -5401,6 +5722,7 @@ async function handleApiRequest(
       const ownershipDenied = requireOwnership(username);
       if (ownershipDenied) return ownershipDenied;
       await deleteAvatarFromStorage(env, username, pageSlug);
+      await invalidateBioEdgeCache(username);
       return jsonResponse({
         ok: true,
         deleted: true,
@@ -5935,7 +6257,10 @@ export default {
       if (url.pathname === '/robots.txt' && (request.method === 'GET' || request.method === 'HEAD')) {
         let effectiveMode: BioIndexingMode | null = null;
         if (isBioSubdomain && bioSubdomainUser) {
-          const ws = await getBioWorkspaceFromStorage(env, bioSubdomainUser);
+          const ws = await getBioWorkspaceFromStorage(env, bioSubdomainUser, {
+            useEdgeCache: true,
+            ctx,
+          });
           effectiveMode =
             ws && ws.configured && !ws.isDeactivated
               ? sanitizeBioIndexingMode(ws.indexingMode)
@@ -6004,7 +6329,7 @@ export default {
       ): Promise<Response> => {
         const slug = sanitizeSlug(rawCandidate);
         if (slug) {
-          const record = await getShortlinkRecord(env, slug);
+          const record = await getShortlinkRecord(env, slug, { useEdgeCache: true, ctx });
           if (record) {
             const safeTarget = sanitizeExternalUrl(record.targetUrl, {
               allowMailto: false,
@@ -6077,7 +6402,10 @@ export default {
               : null);
 
           if (routeKind === 'bio_public' && effectiveBioUser) {
-            bioWorkspace = await getBioWorkspaceFromStorage(env, effectiveBioUser);
+            bioWorkspace = await getBioWorkspaceFromStorage(env, effectiveBioUser, {
+              useEdgeCache: true,
+              ctx,
+            });
             const rawSegment = isBioSubdomain
               ? url.pathname.replace(/^\/+|\/+$/g, '').split('/')[0] || ''
               : url.searchParams.get('bio_page') || '';
@@ -6271,5 +6599,13 @@ export default {
       });
       message.setReject('Temporary error processing inbound message.');
     }
+  },
+
+  async scheduled(
+    controller: ScheduledController,
+    env: WorkerEnv,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    ctx.waitUntil(runScheduledMaintenance(env, controller.cron));
   },
 } satisfies ExportedHandler<WorkerEnv>;

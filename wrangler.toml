@@ -42,6 +42,15 @@ head_sampling_rate = 1
 enabled = true
 head_sampling_rate = 0.1
 
+# Cloudflare Workers Paid — 30s CPU time limit for large MIME/attachment extraction & AVIF conversion
+[limits]
+cpu_ms = 30000
+
+# Background maintenance Cron Trigger (every 6 hours): purges expired D1 Recycle Bin,
+# expired bio delete cooldowns, and expired ephemeral email attachments in R2 (`mail-ephemeral/*`)
+[triggers]
+crons = ["0 */6 * * *"]
+
 [vars]
 APP_DOMAIN = "mail.vz.gay"
 LINKS_DOMAIN = "links.vz.gay"

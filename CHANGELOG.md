@@ -1,8 +1,21 @@
 # Changelog (Pengembangan Prarilis)
 
-Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.6-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
+Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.7-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
 
 Format ini mengikuti prinsip [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/spec/v2.0.0.html) prarilis. Versi web publik tersedia di [`/changelog`](https://mail.vz.gay/changelog) dan [`https://links.vz.gay/changelog`](https://links.vz.gay/changelog).
+
+---
+
+## VZ Mail & VZ Links — `v0.9.7-dev` (2026-12-05)
+
+**Tahap:** Pengembangan (`dev`)  
+**Domain:** `mail.vz.gay` · `links.vz.gay` · `imy.li` · `*.imy.li`  
+**Tonggak:** Optimasi Cloudflare Workers Paid (CPU 30 Detik, Edge Cache & Cron Maintenance)
+
+### Added & Optimized
+- **Batas CPU 30 Detik (`cpu_ms = 30000`) & Cron Trigger Tiap 6 Jam (`0 */6 * * *`):** Mengaktifkan batas eksekusi Workers Paid untuk ekstraksi MIME hingga 10 MB & konversi gambar AVIF, serta handler `scheduled()` otomatis untuk menyapu baris `links_recycle_bin`, `bio_delete_cooldowns`, dan lampiran R2 `mail-ephemeral/*` yang melewati masa retensi tanpa membebani jalur request pengguna.
+- **Edge Cache (`caches.default`) + Invalidasi Instan untuk Shortlink & Bio:** Mempercepat redirect `imy.li/$slug` (TTL 5 menit) dan halaman Bio `*.imy.li` (TTL 60 detik) sekaligus menghemat kuota baca D1, dengan penghapusan cache otomatis pada setiap aksi simpan, edit, hapus, upload avatar, dan moderasi Admin (sementara penghitung klik tetap berjalan asinkron via `ctx.waitUntil`).
+- **Kapasitas Body Email 512 KB & Headroom JSON/MIME 1 MB:** Menaikkan `MAX_EMAIL_BODY_CHARS` ke `512 KB` serta `MAX_JSON_BODY_BYTES` dan `MAX_RAW_EMAIL_SCAN_BYTES` ke `1 MB` untuk mencegah pemotongan email panjang, sembari tetap mempertahankan batas kirim publik `DAILY_OUTBOUND_LIMIT = 25` email/hari per akun.
 
 ---
 

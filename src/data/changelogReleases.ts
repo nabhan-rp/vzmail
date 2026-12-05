@@ -31,7 +31,7 @@ export interface ChangelogServiceRelease {
   highlights: ChangelogItem[];
 }
 
-export const CHANGELOG_VERSION = 'v0.9.6-dev';
+export const CHANGELOG_VERSION = 'v0.9.7-dev';
 export const CHANGELOG_RELEASE_DATE = '2026-12-05';
 
 export const CHANGELOG_STAGE_LABELS: Record<
@@ -75,6 +75,61 @@ export const CHANGELOG_CATEGORY_LABELS: Record<
 };
 
 export const CHANGELOG_RELEASES: readonly ChangelogServiceRelease[] = [
+  {
+    serviceId: 'vz-mail',
+    affectedServices: ['vz-mail', 'vz-links'],
+    serviceName: 'VZ Mail & VZ Links',
+    domains: ['mail.vz.gay', 'links.vz.gay', 'imy.li', '*.imy.li'],
+    version: '0.9.7-dev',
+    stage: 'dev',
+    releaseDate: '2026-12-05',
+    codename: {
+      id: 'Optimasi Cloudflare Workers Paid (CPU 30s, Edge Cache & Cron Maintenance)',
+      en: 'Cloudflare Workers Paid Optimization (30s CPU, Edge Cache & Cron Maintenance)',
+    },
+    summary: {
+      id: 'Mengaktifkan batas CPU 30 detik, Edge Cache berinvalidasi instan untuk redirect shortlink & halaman Bio, Cron Trigger pembersihan D1/R2 otomatis tiap 6 jam, serta kapasitas body email 512 KB dengan headroom JSON/MIME 1 MB.',
+      en: 'Enables 30s Worker CPU ceiling, instant-invalidation Edge Cache for shortlink redirects and Bio pages, 6-hourly Cron Trigger maintenance for expired D1/R2 records, and 512 KB email body capacity with 1 MB JSON/MIME headroom.',
+    },
+    highlights: [
+      {
+        id: 'workers-paid-edge-cache-shortlinks-bio',
+        category: 'seo_infra',
+        title: {
+          id: 'Edge Cache Redirect Shortlink & Halaman Bio dengan Invalidasi Instan',
+          en: 'Instant-Invalidation Edge Cache for Shortlink Redirects & Bio Pages',
+        },
+        description: {
+          id: 'Lookup redirect imy.li/$slug (TTL 5 menit) dan halaman Bio publik *.imy.li (TTL 60 detik) kini dilayani melalui Cloudflare Edge Cache (caches.default) + cache isolate singkat dengan invalidasi seketika saat ada perubahan/penghapusan, sembari menjaga pencatatan klik tetap asinkron.',
+          en: 'Public imy.li/$slug redirects (5m TTL) and *.imy.li Bio workspaces (60s TTL) are served via Cloudflare Edge Cache (caches.default) + short isolate cache with instant invalidation on mutations while preserving asynchronous click tracking.',
+        },
+      },
+      {
+        id: 'workers-paid-cron-maintenance-cpu-30s',
+        category: 'seo_infra',
+        title: {
+          id: 'Batas CPU 30 Detik & Cron Trigger Pembersihan D1/R2 Tiap 6 Jam',
+          en: '30s CPU Limit & 6-Hourly Cron Trigger for D1/R2 Maintenance',
+        },
+        description: {
+          id: 'Mengonfigurasi cpu_ms = 30000 untuk ekstraksi MIME besar & konversi AVIF, serta jadwal Cron (0 */6 * * *) yang otomatis menyapu Recycle Bin D1, cooldown bio kedaluwarsa, dan lampiran R2 mail-ephemeral/* yang melewati batas retensi 7 hari.',
+          en: 'Configures cpu_ms = 30000 for large MIME extraction & AVIF conversion, plus a 6-hourly Cron Trigger (0 */6 * * *) that automatically sweeps expired D1 Recycle Bin rows, bio cooldowns, and R2 mail-ephemeral/* attachments older than 7 days.',
+        },
+      },
+      {
+        id: 'workers-paid-email-payload-headroom',
+        category: 'core',
+        title: {
+          id: 'Kapasitas Body Email 512 KB & Headroom JSON/MIME 1 MB (Kuota Tetap 25/Hari)',
+          en: '512 KB Email Body & 1 MB JSON/MIME Headroom (25/Day Quota Preserved)',
+        },
+        description: {
+          id: 'Menaikkan MAX_EMAIL_BODY_CHARS ke 512 KB serta MAX_JSON_BODY_BYTES dan MAX_RAW_EMAIL_SCAN_BYTES ke 1 MB agar email panjang beserta metadata/encoding MIME tidak terpotong, sambil tetap menjaga batas kirim harian 25 email/hari per akun.',
+          en: 'Raises MAX_EMAIL_BODY_CHARS to 512 KB and MAX_JSON_BODY_BYTES / MAX_RAW_EMAIL_SCAN_BYTES to 1 MB so long messages with MIME/JSON overhead never truncate, while keeping the 25 emails/day per-user outbound limit.',
+        },
+      },
+    ],
+  },
   {
     serviceId: 'vz-links',
     affectedServices: ['vz-links'],
