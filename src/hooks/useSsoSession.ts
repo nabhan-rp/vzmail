@@ -1,6 +1,5 @@
-import { useAuth0 } from '@auth0/auth0-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { setApiAuthTokenProvider } from '../utils/apiAuthClient';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiFetch, setApiAuthTokenProvider } from '../utils/apiAuthClient';
 import { LINKS_CANONICAL_ORIGIN, resolveAuth0Config } from '../utils/auth0Config';
 import { sanitizeHandle } from '../utils/mailIdentity';
 
@@ -11,10 +10,13 @@ export type CrossServiceOffer =
 
 export interface SsoSession {
   isAuthenticated: boolean;
-  authProvider: 'auth0' | 'local';
+  authProvider: 'vzaccounts' | 'auth0' | 'local';
   username: string;
   birthDate: string; // YYYY-MM-DD
   mailActivated: boolean;
+  vzMailActivated: boolean;
+  vzMail?: string;
+  oneTimeUsernameEligible: boolean;
   linksActivated: boolean;
   primaryDomain: string;
   email?: string;
@@ -23,29 +25,45 @@ export interface SsoSession {
   sub?: string;
 }
 
+interface ServerAuthMeUser {
+  sub: string;
+  email: string | null;
+  username: string;
+  displayName?: string | null;
+  vzMail?: string | null;
+  vzMailActivated?: boolean;
+  oneTimeUsernameEligible?: boolean;
+  legacyAuth0Sub?: string | null;
+  birthdate?: string | null;
+  gender?: string | null;
+  picture?: string | null;
+}
+
 interface UserModulePrefs {
   birthDate: string;
-  mailActivated: boolean;
+  mailHiddenLocally: boolean;
   linksActivated: boolean;
   primaryDomain: string;
 }
 
-const MODULE_PREFS_KEY = 'vz_sso_module_prefs_v3';
+const MODULE_PREFS_KEY = 'vz_sso_module_prefs_v4';
 export const ADMIN_OWNER_EMAIL = 'nabhanraflipratama.id@gmail.com';
 
 const DEFAULT_PREFS: UserModulePrefs = {
   birthDate: '2001-05-14',
-  mailActivated: false,
+  mailHiddenLocally: false,
   linksActivated: false,
   primaryDomain: 'imy.li',
 };
 
 const SIGNED_OUT_SESSION: SsoSession = {
   isAuthenticated: false,
-  authProvider: 'auth0',
+  authProvider: 'vzaccounts',
   username: '',
   birthDate: '',
   mailActivated: false,
+  vzMailActivated: false,
+  oneTimeUsernameEligible: false,
   linksActivated: false,
   primaryDomain: 'imy.li',
 };
@@ -80,10 +98,8 @@ function readAllPrefs(): Record<string, UserModulePrefs> {
       if (v && typeof v === 'object') {
         out[k] = {
           birthDate:
-            typeof v.birthDate === 'string'
-              ? v.birthDate
-              : DEFAULT_PREFS.birthDate,
-          mailActivated: Boolean(v.mailActivated),
+            typeof v.birthDate === 'string' ? v.birthDate : DEFAULT_PREFS.birthDate,
+          mailHiddenLocally: Boolean(v.mailHiddenLocally),
           linksActivated: Boolean(v.linksActivated),
           primaryDomain:
             typeof v.primaryDomain === 'string' && v.primaryDomain
@@ -98,61 +114,81 @@ function readAllPrefs(): Record<string, UserModulePrefs> {
   }
 }
 
-function deriveHandleFromAuth0User(user: {
-  nickname?: string;
-  preferred_username?: string;
-  email?: string;
-  name?: string;
-  sub?: string;
-}): string {
-  const candidate =
-    user.preferred_username ||
-    user.nickname ||
-    (user.email ? user.email.split('@')[0] : '') ||
-    user.name ||
-    user.sub?.split('|').pop() ||
-    'user';
-  return sanitizeHandle(candidate);
-}
-
 export function useSsoSession() {
-  const {
-    isLoading,
-    isAuthenticated: auth0Authenticated,
-    error: authError,
-    user: auth0User,
-    getIdTokenClaims,
-    loginWithRedirect,
-    logout: auth0Logout,
-  } = useAuth0();
+  const oidcConfig = useMemo(() => resolveAuth0Config(), []);
+  const auth0Domain = oidcConfig.domain;
 
-  // Register live Auth0 ID Token JWT provider for backend API authorization headers
-  useEffect(() => {
-    if (!auth0Authenticated) {
-      setApiAuthTokenProvider(null);
-      return;
-    }
-    setApiAuthTokenProvider(async () => {
-      try {
-        const claims = await getIdTokenClaims();
-        return claims?.__raw || null;
-      } catch {
-        return null;
-      }
-    });
-    return () => {
-      setApiAuthTokenProvider(null);
-    };
-  }, [auth0Authenticated, getIdTokenClaims]);
-
-  const auth0Config = useMemo(() => resolveAuth0Config(), []);
-  const auth0Domain = auth0Config.domain;
+  const [isLoading, setIsLoading] = useState(true);
+  const [serverUser, setServerUser] = useState<ServerAuthMeUser | null>(null);
+  const [authError, setAuthError] = useState<Error | null>(null);
+  const [isActivatingMail, setIsActivatingMail] = useState(false);
+  const [mailActivationError, setMailActivationError] = useState<string | null>(null);
+  const bearerTokenRef = useRef<string | null>(null);
 
   const [prefsMap, setPrefsMap] = useState<Record<string, UserModulePrefs>>(() =>
     readAllPrefs()
   );
-
   const [crossOffer, setCrossOffer] = useState<CrossServiceOffer>(null);
+
+  // Hydrate Akun VZ session from server HttpOnly PKCE cookie (`/api/auth/me`)
+  const refreshSession = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/me', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        bearerTokenRef.current = null;
+        setServerUser(null);
+        return;
+      }
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        authenticated?: boolean;
+        user?: ServerAuthMeUser | null;
+        bearerToken?: string | null;
+      } | null;
+
+      if (data?.authenticated && data.user && data.user.sub) {
+        bearerTokenRef.current = data.bearerToken || null;
+        setServerUser(data.user);
+      } else {
+        bearerTokenRef.current = null;
+        setServerUser(null);
+      }
+    } catch {
+      bearerTokenRef.current = null;
+      setServerUser(null);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      const errParam = url.searchParams.get('auth_error');
+      if (errParam) {
+        setAuthError(new Error(errParam));
+        url.searchParams.delete('auth_error');
+        window.history.replaceState({}, document.title, url.toString());
+      }
+    }
+    void refreshSession();
+  }, [refreshSession]);
+
+  // Register in-memory Bearer token provider for same-origin `/api/*` calls
+  useEffect(() => {
+    if (!serverUser) {
+      setApiAuthTokenProvider(null);
+      return;
+    }
+    setApiAuthTokenProvider(async () => bearerTokenRef.current);
+    return () => {
+      setApiAuthTokenProvider(null);
+    };
+  }, [serverUser]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -163,123 +199,249 @@ export function useSsoSession() {
     }
   }, [prefsMap]);
 
-  const auth0Key = useMemo(() => {
-    if (!auth0Authenticated || !auth0User) return null;
-    return auth0User.sub || deriveHandleFromAuth0User(auth0User);
-  }, [auth0Authenticated, auth0User]);
+  const userKey = useMemo(() => {
+    if (!serverUser) return null;
+    return serverUser.sub || sanitizeHandle(serverUser.username || 'user');
+  }, [serverUser]);
 
   const session: SsoSession = useMemo(() => {
-    if (auth0Authenticated && auth0User && auth0Key) {
-      const prefs = prefsMap[auth0Key] || DEFAULT_PREFS;
-      const username = deriveHandleFromAuth0User(auth0User);
+    if (serverUser && userKey) {
+      const prefs = prefsMap[userKey] || DEFAULT_PREFS;
+      const username = sanitizeHandle(serverUser.username || 'user');
+      const primaryDomain = prefs.primaryDomain || 'imy.li';
+      const vzMailActivated = Boolean(serverUser.vzMailActivated);
       return {
         isAuthenticated: true,
-        authProvider: 'auth0',
+        authProvider: 'vzaccounts',
         username,
-        birthDate: prefs.birthDate,
-        mailActivated: prefs.mailActivated,
+        birthDate: serverUser.birthdate || prefs.birthDate,
+        mailActivated: vzMailActivated && !prefs.mailHiddenLocally,
+        vzMailActivated,
+        vzMail: serverUser.vzMail || `${username}@${primaryDomain}`,
+        oneTimeUsernameEligible: Boolean(serverUser.oneTimeUsernameEligible),
         linksActivated: prefs.linksActivated,
-        primaryDomain: prefs.primaryDomain,
-        email: auth0User.email,
-        name: auth0User.name,
-        picture: auth0User.picture,
-        sub: auth0User.sub,
+        primaryDomain,
+        email: serverUser.email || undefined,
+        name: serverUser.displayName || username,
+        picture: serverUser.picture || undefined,
+        sub: serverUser.sub,
       };
     }
 
     return SIGNED_OUT_SESSION;
-  }, [auth0Authenticated, auth0User, auth0Key, prefsMap]);
+  }, [serverUser, userKey, prefsMap]);
 
   const isAdminOwner = useMemo(() => {
     return Boolean(
-      auth0Authenticated &&
-        auth0User?.email &&
-        auth0User.email.toLowerCase() === ADMIN_OWNER_EMAIL
+      serverUser?.email && serverUser.email.toLowerCase() === ADMIN_OWNER_EMAIL
     );
-  }, [auth0Authenticated, auth0User]);
+  }, [serverUser]);
 
-  const age = session.isAuthenticated
-    ? calculateAgeFromDob(session.birthDate)
-    : null;
-  const isVerifiedAdult21 = Boolean(
-    session.isAuthenticated && age !== null && age >= 21
+  const age = session.isAuthenticated ? calculateAgeFromDob(session.birthDate) : null;
+  const isVerifiedAdult21 = Boolean(session.isAuthenticated && age !== null && age >= 21);
+
+  const startOidcRedirect = useCallback(
+    async (screenHint?: 'signup') => {
+      if (typeof window === 'undefined') return;
+      if (oidcConfig.isImyExternalHost) {
+        window.location.assign(`${LINKS_CANONICAL_ORIGIN}/`);
+        return;
+      }
+      setAuthError(null);
+      try {
+        const returnTo = `${window.location.pathname}${window.location.search}`;
+        const params = new URLSearchParams({ returnTo });
+        if (screenHint === 'signup') {
+          params.set('screen_hint', 'signup');
+        }
+        const res = await fetch(`/api/auth/login-url?${params.toString()}`, {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          authorizeUrl?: string;
+          error?: string;
+        } | null;
+        if (!res.ok || !data?.authorizeUrl) {
+          throw new Error(
+            data?.error || 'Tidak dapat memulai sesi masuk Akun VZ saat ini.'
+          );
+        }
+        window.location.assign(data.authorizeUrl);
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err
+            : new Error('Gagal menghubungkan ke halaman masuk Akun VZ.')
+        );
+      }
+    },
+    [oidcConfig.isImyExternalHost]
   );
 
   const loginWithAuth0 = useCallback(() => {
-    if (typeof window !== 'undefined' && auth0Config.isImyExternalHost) {
-      window.location.assign(`${LINKS_CANONICAL_ORIGIN}/`);
-      return;
-    }
-    void loginWithRedirect();
-  }, [auth0Config.isImyExternalHost, loginWithRedirect]);
+    void startOidcRedirect();
+  }, [startOidcRedirect]);
 
   const signupWithAuth0 = useCallback(() => {
-    if (typeof window !== 'undefined' && auth0Config.isImyExternalHost) {
-      window.location.assign(`${LINKS_CANONICAL_ORIGIN}/`);
-      return;
-    }
-    void loginWithRedirect({
-      authorizationParams: {
-        screen_hint: 'signup',
-      },
-    });
-  }, [auth0Config.isImyExternalHost, loginWithRedirect]);
+    void startOidcRedirect('signup');
+  }, [startOidcRedirect]);
 
   const signOut = useCallback(() => {
     setCrossOffer(null);
-    if (auth0Authenticated) {
-      void auth0Logout({
-        logoutParams: {
-          returnTo: auth0Config.logoutReturnTo || undefined,
-        },
-      });
-    }
-  }, [auth0Authenticated, auth0Logout, auth0Config.logoutReturnTo]);
+    setMailActivationError(null);
+    void (async () => {
+      try {
+        const res = await fetch('/api/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          logoutUrl?: string;
+        } | null;
+        bearerTokenRef.current = null;
+        setServerUser(null);
+        setApiAuthTokenProvider(null);
+        if (
+          typeof window !== 'undefined' &&
+          data?.logoutUrl &&
+          !window.location.hostname.includes('localhost') &&
+          !window.location.hostname.includes('127.0.0.1') &&
+          !window.location.hostname.endsWith('.run.app')
+        ) {
+          window.location.assign(data.logoutUrl);
+        }
+      } catch {
+        bearerTokenRef.current = null;
+        setServerUser(null);
+        setApiAuthTokenProvider(null);
+      }
+    })();
+  }, []);
 
   const updateActivePrefs = useCallback(
     (updater: (prev: UserModulePrefs) => UserModulePrefs) => {
-      if (auth0Authenticated && auth0Key) {
+      if (serverUser && userKey) {
         setPrefsMap((prevMap) => {
-          const current = prevMap[auth0Key] || DEFAULT_PREFS;
+          const current = prevMap[userKey] || DEFAULT_PREFS;
           return {
             ...prevMap,
-            [auth0Key]: updater(current),
+            [userKey]: updater(current),
           };
         });
       }
     },
-    [auth0Authenticated, auth0Key]
+    [serverUser, userKey]
   );
 
+  /**
+   * Explicitly opts in and activates the user's reserved `@imy.li` mailbox
+   * by syncing with Akun VZ (`POST /api/mail/activate-opt-in`).
+   */
   const activateMail = useCallback(
-    (triggerCrossOffer = true) => {
-      const currentPrefs = auth0Key ? prefsMap[auth0Key] || DEFAULT_PREFS : DEFAULT_PREFS;
-      updateActivePrefs((prev) => ({ ...prev, mailActivated: true }));
-      if (triggerCrossOffer && !currentPrefs.linksActivated) {
-        setCrossOffer('offer_links_after_mail');
-      } else {
-        setCrossOffer(null);
+    async (
+      triggerCrossOffer = true,
+      acceptTerms = true
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!serverUser) {
+        return { ok: false, error: 'Silakan masuk dengan Akun VZ terlebih dahulu.' };
+      }
+
+      // If already activated in Akun VZ and merely hidden locally, unhide cleanly
+      if (serverUser.vzMailActivated) {
+        updateActivePrefs((prev) => ({ ...prev, mailHiddenLocally: false }));
+        const currentPrefs = userKey ? prefsMap[userKey] || DEFAULT_PREFS : DEFAULT_PREFS;
+        if (triggerCrossOffer && !currentPrefs.linksActivated) {
+          setCrossOffer('offer_links_after_mail');
+        } else {
+          setCrossOffer(null);
+        }
+        return { ok: true };
+      }
+
+      if (!acceptTerms) {
+        const msg =
+          'Anda harus menyetujui Syarat & Ketentuan serta Kebijakan Privasi sebelum mengaktifkan VZ Mail.';
+        setMailActivationError(msg);
+        return { ok: false, error: msg };
+      }
+
+      setIsActivatingMail(true);
+      setMailActivationError(null);
+
+      try {
+        const res = await apiFetch('/api/mail/activate-opt-in', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            acceptTerms: true,
+            username: session.username,
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          vzMail?: string;
+          vzMailActivated?: boolean;
+          error?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok) {
+          const msg =
+            data?.error ||
+            'Gagal mengaktifkan alamat VZ Mail. Silakan coba beberapa saat lagi.';
+          setMailActivationError(msg);
+          return { ok: false, error: msg };
+        }
+
+        setServerUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                vzMail: data.vzMail || prev.vzMail,
+                vzMailActivated: true,
+                oneTimeUsernameEligible: false,
+              }
+            : prev
+        );
+        updateActivePrefs((prev) => ({ ...prev, mailHiddenLocally: false }));
+
+        const currentPrefs = userKey ? prefsMap[userKey] || DEFAULT_PREFS : DEFAULT_PREFS;
+        if (triggerCrossOffer && !currentPrefs.linksActivated) {
+          setCrossOffer('offer_links_after_mail');
+        } else {
+          setCrossOffer(null);
+        }
+        return { ok: true };
+      } catch {
+        const msg = 'Koneksi terganggu saat mengaktifkan VZ Mail. Silakan coba lagi.';
+        setMailActivationError(msg);
+        return { ok: false, error: msg };
+      } finally {
+        setIsActivatingMail(false);
       }
     },
-    [auth0Key, prefsMap, updateActivePrefs]
+    [serverUser, session.username, userKey, prefsMap, updateActivePrefs]
   );
 
   const deactivateMail = useCallback(() => {
-    updateActivePrefs((prev) => ({ ...prev, mailActivated: false }));
+    updateActivePrefs((prev) => ({ ...prev, mailHiddenLocally: true }));
     setCrossOffer(null);
   }, [updateActivePrefs]);
 
   const activateLinks = useCallback(
     (triggerCrossOffer = true) => {
-      const currentPrefs = auth0Key ? prefsMap[auth0Key] || DEFAULT_PREFS : DEFAULT_PREFS;
       updateActivePrefs((prev) => ({ ...prev, linksActivated: true }));
-      if (triggerCrossOffer && !currentPrefs.mailActivated) {
+      if (triggerCrossOffer && !session.mailActivated) {
         setCrossOffer('offer_mail_after_links');
       } else {
         setCrossOffer(null);
       }
     },
-    [auth0Key, prefsMap, updateActivePrefs]
+    [session.mailActivated, updateActivePrefs]
   );
 
   const deactivateLinks = useCallback(() => {
@@ -295,14 +457,17 @@ export function useSsoSession() {
     session,
     isAdminOwner,
     isLoading,
-    authError: authError ?? null,
+    authError,
+    isActivatingMail,
+    mailActivationError,
     auth0Domain,
-    auth0ClientId: auth0Config.clientId,
-    auth0AppName: auth0Config.appName,
-    auth0Service: auth0Config.service,
+    auth0ClientId: oidcConfig.clientId,
+    auth0AppName: oidcConfig.appName,
+    auth0Service: oidcConfig.service,
     age,
     isVerifiedAdult21,
     crossOffer,
+    refreshSession,
     loginWithAuth0,
     signupWithAuth0,
     signOut,

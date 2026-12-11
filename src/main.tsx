@@ -1,15 +1,14 @@
-import { Auth0Provider } from '@auth0/auth0-react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
-import { resolveAuth0Config } from './utils/auth0Config.ts';
+import { resolveVzOidcConfig } from './utils/auth0Config.ts';
 
-const auth0Config = resolveAuth0Config();
+const oidcConfig = resolveVzOidcConfig();
 
 // Dynamically configure Multi-OS PWA Manifest, Favicon, Mask Icon & Apple Touch Icon per host (VZ Mail vs VZ Links)
 if (typeof window !== 'undefined') {
-  const isLinks = auth0Config.service === 'links';
+  const isLinks = oidcConfig.service === 'links';
   const manifestHref = isLinks
     ? '/manifest-links.webmanifest'
     : '/manifest-mail.webmanifest';
@@ -52,12 +51,12 @@ if (typeof window !== 'undefined') {
   }
 
   // Register Multi-OS PWA Service Worker only on production HTTPS service origins
-  // (skip dev, AI Studio preview iframes, and standalone user Bio subdomains *.imy.li)
+  // (skip dev, preview iframes, and standalone user Bio subdomains *.imy.li)
   if ('serviceWorker' in navigator) {
     const shouldRegisterSw =
       !import.meta.env.DEV &&
-      !auth0Config.isPreviewHost &&
-      !auth0Config.isStandaloneBioHost &&
+      !oidcConfig.isPreviewHost &&
+      !oidcConfig.isStandaloneBioHost &&
       window.location.protocol === 'https:' &&
       !window.location.search.includes('no-sw');
 
@@ -86,27 +85,6 @@ if (typeof window !== 'undefined') {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Auth0Provider
-      domain={auth0Config.domain}
-      clientId={auth0Config.clientId}
-      cacheLocation="localstorage"
-      useRefreshTokens={true}
-      useRefreshTokensFallback={true}
-      skipRedirectCallback={auth0Config.isPreviewHost || auth0Config.isImyExternalHost}
-      authorizationParams={{
-        redirect_uri: auth0Config.redirectUri,
-      }}
-      onRedirectCallback={(appState) => {
-        if (typeof window !== 'undefined') {
-          window.history.replaceState(
-            {},
-            document.title,
-            appState?.returnTo || window.location.pathname
-          );
-        }
-      }}
-    >
-      <App />
-    </Auth0Provider>
+    <App />
   </StrictMode>
 );

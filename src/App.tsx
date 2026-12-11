@@ -182,6 +182,8 @@ export default function App() {
     isAdminOwner,
     isLoading: authLoading,
     authError,
+    isActivatingMail,
+    mailActivationError,
     crossOffer,
     loginWithAuth0,
     signupWithAuth0,
@@ -403,7 +405,13 @@ export default function App() {
             onLoginWithAuth0={loginWithAuth0}
             onSignupWithAuth0={signupWithAuth0}
             onSignOut={signOut}
-            onActivateMail={() => activateMail(true)}
+            onActivateMail={() => {
+              if (session.vzMailActivated) {
+                void activateMail(true, true);
+              } else {
+                handleSelectHost('mail.vz.gay');
+              }
+            }}
             onDeactivateMail={() => setConfirmDeactivateService('mail')}
             onActivateLinks={() => activateLinks(true)}
             onDeactivateLinks={() => setConfirmDeactivateService('links')}
@@ -421,7 +429,10 @@ export default function App() {
             domain={session.primaryDomain || 'imy.li'}
             crossOffer={crossOffer}
             onAcceptLinksOffer={() => activateLinks(false)}
-            onAcceptMailOffer={() => activateMail(false)}
+            onAcceptMailOffer={() => {
+              dismissCrossOffer();
+              handleSelectHost('mail.vz.gay');
+            }}
             onDismiss={dismissCrossOffer}
             onSelectHost={handleSelectHost}
           />
@@ -429,15 +440,15 @@ export default function App() {
 
         {!hideGlobalChrome && authError && (
           <div className="bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900/60 px-4 sm:px-6 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-4">
-            <span className="font-mono">
-              Auth0: {authError.message}
+            <span>
+              {lang === 'id' ? 'Akun VZ:' : 'Akun VZ:'} {authError.message}
             </span>
             <button
               type="button"
               onClick={loginWithAuth0}
               className="font-semibold underline shrink-0 cursor-pointer"
             >
-              {lang === 'id' ? 'Masuk Ulang SSO' : 'Retry SSO Sign In'}
+              {lang === 'id' ? 'Coba Masuk Lagi' : 'Retry Sign In'}
             </button>
           </div>
         )}
@@ -462,12 +473,14 @@ export default function App() {
                 <MailLandingGate
                   lang={lang}
                   session={session}
-                  onActivateMail={() => {
+                  isActivatingMail={isActivatingMail}
+                  mailActivationError={mailActivationError}
+                  onActivateMail={(acceptTerms) => {
                     if (!session.isAuthenticated) {
                       loginWithAuth0();
                       return;
                     }
-                    activateMail(true);
+                    return activateMail(true, acceptTerms);
                   }}
                   onLoginWithAuth0={loginWithAuth0}
                   onSelectHost={handleSelectHost}
@@ -484,7 +497,7 @@ export default function App() {
                     setBioPageSlug(slug);
                     handleSelectHost('bio_public');
                   }}
-                  onActivateMailFromLinks={() => activateMail(false)}
+                  onActivateMailFromLinks={() => handleSelectHost('mail.vz.gay')}
                   onDeactivateLinks={() => setConfirmDeactivateService('links')}
                 />
               ) : (

@@ -31,8 +31,8 @@ export interface ChangelogServiceRelease {
   highlights: ChangelogItem[];
 }
 
-export const CHANGELOG_VERSION = 'v0.9.7-dev';
-export const CHANGELOG_RELEASE_DATE = '2026-12-05';
+export const CHANGELOG_VERSION = 'v0.9.8-dev';
+export const CHANGELOG_RELEASE_DATE = '2026-12-09';
 
 export const CHANGELOG_STAGE_LABELS: Record<
   ChangelogReleaseStage,
@@ -75,6 +75,61 @@ export const CHANGELOG_CATEGORY_LABELS: Record<
 };
 
 export const CHANGELOG_RELEASES: readonly ChangelogServiceRelease[] = [
+  {
+    serviceId: 'vz-mail',
+    affectedServices: ['vz-mail', 'vz-links'],
+    serviceName: 'VZ Mail & VZ Links',
+    domains: ['mail.vz.gay', 'links.vz.gay', 'imy.li', '*.imy.li'],
+    version: '0.9.8-dev',
+    stage: 'dev',
+    releaseDate: '2026-12-09',
+    codename: {
+      id: 'Migrasi Identitas Terpadu Akun VZ & Opt-In Eksplisit @imy.li',
+      en: 'Unified Akun VZ Identity Migration & Explicit @imy.li Opt-In',
+    },
+    summary: {
+      id: 'Mengganti autentikasi lama ke sistem identitas terpadu Akun VZ (accounts.vz.gay) dengan PKCE S256 & ES256, menghadirkan gerbang persetujuan opt-in eksplisit alamat @imy.li, dukungan Dual-Identity Lookup, serta ringkasan read-only terintegrasi untuk myaccount.vz.gay.',
+      en: 'Replaces legacy authentication with unified Akun VZ (accounts.vz.gay) PKCE S256 & ES256 sign-in, adds an explicit @imy.li opt-in consent gate with 1x username change reminder, Dual-Identity Lookup, and read-only account summary endpoints for myaccount.vz.gay.',
+    },
+    highlights: [
+      {
+        id: 'vzaccounts-pkce-es256-migration',
+        category: 'privacy_security',
+        title: {
+          id: 'Autentikasi Akun VZ Terpadu (PKCE S256, ES256 & Cookie HttpOnly)',
+          en: 'Unified Akun VZ Authentication (PKCE S256, ES256 & HttpOnly Sessions)',
+        },
+        description: {
+          id: 'Seluruh alur masuk kini terhubung langsung ke accounts.vz.gay dengan sesi HttpOnly, verifikasi kunci publik ES256/RS256, serta perlindungan anti-CSRF same-origin tanpa menyimpan token sesi di localStorage.',
+          en: 'Sign-in now connects directly to accounts.vz.gay using HttpOnly sessions, ES256/RS256 public key verification, and same-origin CSRF protection with zero session tokens in localStorage.',
+        },
+      },
+      {
+        id: 'vzmail-explicit-opt-in-gate',
+        category: 'core',
+        title: {
+          id: 'Status Dicadangkan vs Aktif & Gerbang Opt-In Eksplisit VZ Mail',
+          en: 'Reserved vs Active Status & Explicit VZ Mail Opt-In Gate',
+        },
+        description: {
+          id: 'Alamat username@imy.li kini dibedakan jelas antara status dicadangkan (belum aktif) dan kotak masuk aktif, lengkap dengan pengingat hak 1x ganti nama pengguna di myaccount.vz.gay serta persetujuan syarat eksplisit sebelum aktivasi.',
+          en: 'Clearly distinguishes reserved (inactive) vs active username@imy.li mailboxes, including a 1x username change reminder linking to myaccount.vz.gay and explicit unchecked-by-default terms consent prior to activation.',
+        },
+      },
+      {
+        id: 'vzdashboard-readonly-internal-rpc',
+        category: 'seo_infra',
+        title: {
+          id: 'Sinkronisasi Read-Only myaccount.vz.gay & Dual-Identity Lookup',
+          en: 'Read-Only myaccount.vz.gay Sync & Dual-Identity Lookup',
+        },
+        description: {
+          id: 'Menambahkan kolom owner_sub & owner_email otomatis serta endpoint internal read-only untuk menampilkan ringkasan VZ Mail, alias +/., blocklist, dan VZ Links di portal myaccount.vz.gay.',
+          en: 'Adds automatic owner_sub & owner_email columns and strictly read-only internal endpoints powering VZ Mail, +/. alias, blocklist, and VZ Links summaries inside myaccount.vz.gay.',
+        },
+      },
+    ],
+  },
   {
     serviceId: 'vz-mail',
     affectedServices: ['vz-mail', 'vz-links'],

@@ -1,6 +1,8 @@
 /**
- * Zero-dependency Auth0 OIDC ID Token (RS256) JWT verifier using Web Crypto (`crypto.subtle`).
+ * Zero-dependency OIDC ID Token (ES256 / RS256) JWT verifier using Web Crypto (`crypto.subtle`).
  * Runs identically in Cloudflare Workers and Node.js 22+ (Express `server.ts`).
+ * Supports Akun VZ (`https://accounts.vz.gay`) ECDSA P-256 (`ES256`) JWKS + `/oauth/userinfo`,
+ * as well as legacy RS256 tokens during phased migration.
  */
 
 import { sanitizeHandle } from './mailIdentity.ts';
@@ -12,6 +14,19 @@ export interface VerifiedAuth0Identity {
   aud: string;
   iss: string;
   exp: number;
+  vzMail?: string | null;
+  vzMailActivated?: boolean;
+  oneTimeUsernameEligible?: boolean;
+  legacyAuth0Sub?: string | null;
+  name?: string | null;
+  birthdate?: string | null;
+  gender?: string | null;
+}
+
+export type VerifiedVzIdentity = VerifiedAuth0Identity;
+
+export interface ServiceBindingFetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
 export type ApiAuthResult =
@@ -24,6 +39,12 @@ export type ApiAuthResult =
   | {
       ok: true;
       mode: 'auth0_userinfo';
+      user: VerifiedAuth0Identity;
+      isPrivileged: false;
+    }
+  | {
+      ok: true;
+      mode: 'session_cookie';
       user: VerifiedAuth0Identity;
       isPrivileged: false;
     }
@@ -53,44 +74,95 @@ export interface VerifyApiAuthOptions {
   allowedClientIds?: readonly string[];
   allowOpaqueUserinfoFallback?: boolean;
   allowLocalDevFallback?: boolean;
+  serviceFetcher?: ServiceBindingFetcher | null;
+  sessionIdentity?: VerifiedAuth0Identity | null;
 }
 
-interface JwkRsaKey extends JsonWebKey {
+interface JwkKeyEntry extends JsonWebKey {
   kid?: string;
   use?: string;
   alg?: string;
   kty?: string;
+  crv?: string;
+  x?: string;
+  y?: string;
+  n?: string;
+  e?: string;
+}
+
+interface ImportedJwkKey {
+  alg: 'ES256' | 'RS256';
+  key: CryptoKey;
 }
 
 interface JwksCacheEntry {
   fetchedAt: number;
-  keys: Map<string, CryptoKey>;
+  keys: Map<string, ImportedJwkKey>;
 }
 
-const DEFAULT_AUTH0_DOMAIN = 'accounts.vz.gay';
+const DEFAULT_OIDC_DOMAIN = 'accounts.vz.gay';
 export const DEFAULT_ADMIN_OWNER_EMAIL = 'nabhanraflipratama.id@gmail.com';
+
+/**
+ * Primary Akun VZ OIDC client IDs for VZ Mail & VZ Links (plus legacy transition IDs).
+ */
 export const DEFAULT_AUTH0_CLIENT_IDS = [
-  'sn75KSPt8iU8RlhI5lCC6MY53yt85jy3', // VZ Mail (SPA)
-  'BVT8uaChXUDLjuCDhtfPYXeSSWn6yuGa', // VZ Links (SPA)
+  'vzmail',
+  'sn75KSPt8iU8RlhI5lCC6MY53yt85jy3',
+  'BVT8uaChXUDLjuCDhtfPYXeSSWn6yuGa',
 ] as const;
 
 /**
- * Explicit allowlist of official VZ Ecosystem Auth0 Application Client IDs on `accounts.vz.gay`.
+ * Seeded First-Party Client IDs registered in `accounts.vz.gay` (`vzaccounts`).
+ */
+export const VZ_FIRST_PARTY_CLIENT_IDS = [
+  'vzmail',
+  'vzportal',
+  'vzmyaccount',
+  'vzprofile',
+  'vzforum',
+  'vzmenfess',
+  'vzrtc',
+  'vzdesk',
+  'vzbuilder',
+  'vzjournal',
+  'vzsupport',
+  'vzwork',
+  'vznurdb',
+] as const;
+
+/**
+ * Explicit allowlist of official VZ Ecosystem Client IDs on `accounts.vz.gay`.
  * Used strictly on cross-ecosystem shortlink creation (`POST /api/links/shortlinks`) so sibling
  * VZ apps can authenticate users cleanly while Mail/Bio/Vault/PATCH/DELETE stay restricted to
  * VZ Mail & VZ Links Client IDs.
  */
 export const VZ_ECOSYSTEM_AUTH0_CLIENT_IDS = [
-  'BVT8uaChXUDLjuCDhtfPYXeSSWn6yuGa', // VZ Links (SPA)
-  'sn75KSPt8iU8RlhI5lCC6MY53yt85jy3', // VZ Mail (SPA)
-  '4IL73jyKVqyeEjCDCNwFppA1wPHbftsf', // VZ Web Builder & Blog (SPA)
-  'PqjsixbM2v5m1x9BWakveyXx8GuXj0Im', // VZ Apps Ecosystem (SPA)
-  'SD97tiMzc5D7oIrpVVWf6UN5xX0xjLBO', // VZ Desk (SPA)
-  'wxhySCLqtKPGy53uEVWvH2RumGdIp1DP', // VZ Files (SPA)
-  'wiYoK9oMli0JtMDpRGiDmBWch0AY5rOz', // VZ Games (SPA)
-  'bhUmdBGTt9Tw39USPrbjhmnfR2f0zaJt', // VZ Social (Regular Web App)
-  'BJn7iSsrE0vYFCXr0MubzG0x3RZ4tqxx', // WHMCS (Regular Web App)
+  ...VZ_FIRST_PARTY_CLIENT_IDS,
+  'BVT8uaChXUDLjuCDhtfPYXeSSWn6yuGa',
+  'sn75KSPt8iU8RlhI5lCC6MY53yt85jy3',
+  '4IL73jyKVqyeEjCDCNwFppA1wPHbftsf',
+  'PqjsixbM2v5m1x9BWakveyXx8GuXj0Im',
+  'SD97tiMzc5D7oIrpVVWf6UN5xX0xjLBO',
+  'wxhySCLqtKPGy53uEVWvH2RumGdIp1DP',
+  'wiYoK9oMli0JtMDpRGiDmBWch0AY5rOz',
+  'bhUmdBGTt9Tw39USPrbjhmnfR2f0zaJt',
+  'BJn7iSsrE0vYFCXr0MubzG0x3RZ4tqxx',
 ] as const;
+
+export function normalizeOidcDomain(issuerOrDomain?: string | null): string {
+  const raw = (issuerOrDomain || DEFAULT_OIDC_DOMAIN).trim();
+  if (!raw) return DEFAULT_OIDC_DOMAIN;
+  try {
+    const withScheme = raw.includes('://') ? raw : `https://${raw}`;
+    const parsed = new URL(withScheme);
+    const host = parsed.hostname.toLowerCase();
+    return /^[a-z0-9.-]+$/.test(host) ? host : DEFAULT_OIDC_DOMAIN;
+  } catch {
+    const stripped = raw.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+    return /^[a-z0-9.-]+$/.test(stripped) ? stripped : DEFAULT_OIDC_DOMAIN;
+  }
+}
 
 export function resolveEcosystemAuth0ClientIds(
   extraClientIdsCsv?: string | null,
@@ -99,7 +171,7 @@ export function resolveEcosystemAuth0ClientIds(
   const extra = (extraClientIdsCsv || '')
     .split(',')
     .map((id) => id.trim())
-    .filter((id) => /^[A-Za-z0-9_-]{8,128}$/.test(id));
+    .filter((id) => /^[A-Za-z0-9_-]{3,128}$/.test(id));
   const primary = primaryClientIds.map((id) => id.trim()).filter(Boolean);
   return Array.from(new Set([...VZ_ECOSYSTEM_AUTH0_CLIENT_IDS, ...primary, ...extra]));
 }
@@ -136,6 +208,7 @@ function decodeBase64UrlJson<T>(segment: string): T | null {
 
 export function deriveCanonicalUsernameFromClaims(claims: {
   preferred_username?: unknown;
+  vz_mail?: unknown;
   nickname?: unknown;
   email?: unknown;
   name?: unknown;
@@ -143,6 +216,8 @@ export function deriveCanonicalUsernameFromClaims(claims: {
 }): string {
   const preferred =
     typeof claims.preferred_username === 'string' ? claims.preferred_username : '';
+  const vzMail = typeof claims.vz_mail === 'string' ? claims.vz_mail : '';
+  const vzMailLocal = vzMail.includes('@') ? vzMail.split('@')[0] : '';
   const nickname = typeof claims.nickname === 'string' ? claims.nickname : '';
   const email = typeof claims.email === 'string' ? claims.email : '';
   const name = typeof claims.name === 'string' ? claims.name : '';
@@ -150,6 +225,7 @@ export function deriveCanonicalUsernameFromClaims(claims: {
 
   const candidate =
     preferred ||
+    vzMailLocal ||
     nickname ||
     (email ? email.split('@')[0] : '') ||
     name ||
@@ -158,7 +234,11 @@ export function deriveCanonicalUsernameFromClaims(claims: {
   return sanitizeHandle(candidate);
 }
 
-async function constantTimeSecretMatch(provided: string, expected: string): Promise<boolean> {
+export async function constantTimeSecretMatch(
+  provided: string,
+  expected: string
+): Promise<boolean> {
+  if (!provided || !expected) return false;
   const encoder = new TextEncoder();
   const [providedHash, expectedHash] = await Promise.all([
     crypto.subtle.digest('SHA-256', encoder.encode(provided)),
@@ -166,7 +246,10 @@ async function constantTimeSecretMatch(provided: string, expected: string): Prom
   ]);
 
   const subtle = crypto.subtle as SubtleCrypto & {
-    timingSafeEqual?: (a: ArrayBuffer | ArrayBufferView, b: ArrayBuffer | ArrayBufferView) => boolean;
+    timingSafeEqual?: (
+      a: ArrayBuffer | ArrayBufferView,
+      b: ArrayBuffer | ArrayBufferView
+    ) => boolean;
   };
   if (typeof subtle.timingSafeEqual === 'function') {
     return subtle.timingSafeEqual(providedHash, expectedHash);
@@ -181,58 +264,217 @@ async function constantTimeSecretMatch(provided: string, expected: string): Prom
   return diff === 0;
 }
 
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Guards cookie-authenticated mutating requests against cross-site request forgery
+ * by ensuring `Origin` (or `Referer`) matches the current request origin.
+ */
+export function isSameOriginMutationRequest(
+  method: string,
+  expectedOrigin: string,
+  originHeader?: string | null,
+  refererHeader?: string | null
+): boolean {
+  const upper = method.toUpperCase();
+  if (upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS') {
+    return true;
+  }
+  const normalizedExpected = expectedOrigin.trim().replace(/\/+$/, '').toLowerCase();
+  if (!normalizedExpected) return false;
+
+  const trimmedOrigin = (originHeader || '').trim().replace(/\/+$/, '').toLowerCase();
+  if (trimmedOrigin) {
+    return trimmedOrigin === normalizedExpected;
+  }
+
+  const trimmedReferer = (refererHeader || '').trim();
+  if (trimmedReferer) {
+    try {
+      return new URL(trimmedReferer).origin.toLowerCase() === normalizedExpected;
+    } catch {
+      return false;
+    }
+  }
+
+  // Reject mutating cookie requests with neither Origin nor Referer
+  return false;
+}
+
+async function fetchFromIdentityHost(
+  domain: string,
+  path: string,
+  init: RequestInit,
+  serviceFetcher?: ServiceBindingFetcher | null
+): Promise<Response> {
+  if (serviceFetcher && domain === DEFAULT_OIDC_DOMAIN) {
+    try {
+      const internalRes = await serviceFetcher.fetch(
+        `https://vzaccounts.internal${path}`,
+        init
+      );
+      if (internalRes.ok || internalRes.status < 500) {
+        return internalRes;
+      }
+    } catch {
+      // Fall through to HTTPS origin when Service Binding is unreachable
+    }
+  }
+  return fetch(`https://${domain}${path}`, init);
+}
+
 async function loadJwksForDomain(
   domain: string,
-  forceRefresh = false
-): Promise<Map<string, CryptoKey>> {
+  forceRefresh = false,
+  serviceFetcher?: ServiceBindingFetcher | null
+): Promise<Map<string, ImportedJwkKey>> {
   const now = Date.now();
-  const cached = jwksCache.get(domain);
+  const cacheKey = `${domain}:${serviceFetcher ? 'rpc' : 'http'}`;
+  const cached = jwksCache.get(cacheKey);
   if (!forceRefresh && cached && now - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
     return cached.keys;
   }
 
-  const jwksUrl = `https://${domain}/.well-known/jwks.json`;
-  const res = await fetch(jwksUrl, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-  });
+  const res = await fetchFromIdentityHost(
+    domain,
+    '/.well-known/jwks.json',
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    },
+    serviceFetcher
+  );
   if (!res.ok) {
     if (cached) return cached.keys;
     throw new Error(`JWKS fetch failed (HTTP ${res.status})`);
   }
 
-  const body = (await res.json().catch(() => null)) as { keys?: JwkRsaKey[] } | null;
+  const body = (await res.json().catch(() => null)) as { keys?: JwkKeyEntry[] } | null;
   const rawKeys = Array.isArray(body?.keys) ? body.keys : [];
-  const keyMap = new Map<string, CryptoKey>();
+  const keyMap = new Map<string, ImportedJwkKey>();
 
   for (const jwk of rawKeys) {
-    if (jwk.kty !== 'RSA' || !jwk.kid || !jwk.n || !jwk.e) continue;
+    if (!jwk.kid) continue;
     if (jwk.use && jwk.use !== 'sig') continue;
-    try {
-      const imported = await crypto.subtle.importKey(
-        'jwk',
-        {
-          kty: 'RSA',
-          n: jwk.n,
-          e: jwk.e,
-          alg: 'RS256',
-          ext: true,
-        },
-        {
-          name: 'RSASSA-PKCS1-v1_5',
-          hash: 'SHA-256',
-        },
-        false,
-        ['verify']
-      );
-      keyMap.set(jwk.kid, imported);
-    } catch {
-      // Skip malformed JWK entries safely
+
+    // 1. ECDSA P-256 (ES256) — Primary signing key used by Akun VZ (`accounts.vz.gay`)
+    if (jwk.kty === 'EC' && jwk.crv === 'P-256' && jwk.x && jwk.y) {
+      try {
+        const imported = await crypto.subtle.importKey(
+          'jwk',
+          {
+            kty: 'EC',
+            crv: 'P-256',
+            x: jwk.x,
+            y: jwk.y,
+            ext: true,
+          },
+          {
+            name: 'ECDSA',
+            namedCurve: 'P-256',
+          },
+          false,
+          ['verify']
+        );
+        keyMap.set(jwk.kid, { alg: 'ES256', key: imported });
+      } catch {
+        // Skip malformed EC JWK entry safely
+      }
+      continue;
+    }
+
+    // 2. RSA (RS256) — Legacy fallback during phased migration
+    if (jwk.kty === 'RSA' && jwk.n && jwk.e) {
+      try {
+        const imported = await crypto.subtle.importKey(
+          'jwk',
+          {
+            kty: 'RSA',
+            n: jwk.n,
+            e: jwk.e,
+            alg: 'RS256',
+            ext: true,
+          },
+          {
+            name: 'RSASSA-PKCS1-v1_5',
+            hash: 'SHA-256',
+          },
+          false,
+          ['verify']
+        );
+        keyMap.set(jwk.kid, { alg: 'RS256', key: imported });
+      } catch {
+        // Skip malformed RSA JWK entry safely
+      }
     }
   }
 
-  jwksCache.set(domain, { fetchedAt: now, keys: keyMap });
+  jwksCache.set(cacheKey, { fetchedAt: now, keys: keyMap });
   return keyMap;
+}
+
+interface RawOidcClaims {
+  iss?: string;
+  sub?: string;
+  aud?: string | string[];
+  azp?: string;
+  exp?: number;
+  nbf?: number;
+  email?: string;
+  nickname?: string;
+  preferred_username?: string;
+  name?: string;
+  vz_mail?: string;
+  vz_mail_activated?: boolean;
+  one_time_username_eligible?: boolean;
+  legacy_auth0_sub?: string;
+  birthdate?: string;
+  gender?: string;
+}
+
+function mapClaimsToIdentity(
+  claims: RawOidcClaims,
+  matchedAud: string,
+  iss: string,
+  exp: number
+): VerifiedAuth0Identity {
+  const canonicalUsername = deriveCanonicalUsernameFromClaims(claims);
+  const vzMail =
+    typeof claims.vz_mail === 'string' && claims.vz_mail.includes('@')
+      ? claims.vz_mail.trim().toLowerCase()
+      : `${canonicalUsername}@imy.li`;
+
+  return {
+    sub: (claims.sub || '').trim(),
+    email: typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : null,
+    canonicalUsername,
+    aud: matchedAud,
+    iss,
+    exp,
+    vzMail,
+    vzMailActivated:
+      typeof claims.vz_mail_activated === 'boolean' ? claims.vz_mail_activated : undefined,
+    oneTimeUsernameEligible:
+      typeof claims.one_time_username_eligible === 'boolean'
+        ? claims.one_time_username_eligible
+        : undefined,
+    legacyAuth0Sub:
+      typeof claims.legacy_auth0_sub === 'string' && claims.legacy_auth0_sub.trim()
+        ? claims.legacy_auth0_sub.trim()
+        : null,
+    name: typeof claims.name === 'string' && claims.name.trim() ? claims.name.trim() : null,
+    birthdate:
+      typeof claims.birthdate === 'string' && claims.birthdate.trim()
+        ? claims.birthdate.trim()
+        : null,
+    gender:
+      typeof claims.gender === 'string' && claims.gender.trim() ? claims.gender.trim() : null,
+  };
 }
 
 export async function verifyAuth0IdTokenJwt(
@@ -240,6 +482,7 @@ export async function verifyAuth0IdTokenJwt(
   options: {
     auth0Domain?: string | null;
     allowedClientIds?: readonly string[];
+    serviceFetcher?: ServiceBindingFetcher | null;
   } = {}
 ): Promise<VerifiedAuth0Identity | null> {
   const parts = token.split('.');
@@ -247,42 +490,34 @@ export async function verifyAuth0IdTokenJwt(
 
   const [headerB64, payloadB64, sigB64] = parts;
   const header = decodeBase64UrlJson<{ alg?: string; kid?: string; typ?: string }>(headerB64);
-  const payload = decodeBase64UrlJson<{
-    iss?: string;
-    sub?: string;
-    aud?: string | string[];
-    azp?: string;
-    exp?: number;
-    nbf?: number;
-    email?: string;
-    nickname?: string;
-    preferred_username?: string;
-    name?: string;
-  }>(payloadB64);
+  const payload = decodeBase64UrlJson<RawOidcClaims>(payloadB64);
 
   if (!header || !payload) return null;
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+  if (
+    (header.alg !== 'ES256' && header.alg !== 'RS256') ||
+    typeof header.kid !== 'string' ||
+    !header.kid
+  ) {
     return null;
   }
 
-  const domain = (options.auth0Domain || DEFAULT_AUTH0_DOMAIN).trim().toLowerCase();
-  if (!domain || !/^[a-z0-9.-]+$/.test(domain)) {
-    return null;
-  }
+  const domain = normalizeOidcDomain(options.auth0Domain);
 
   // Validate issuer strictly
-  const expectedIss = `https://${domain}/`;
+  const expectedIss = `https://${domain}`;
   const iss = typeof payload.iss === 'string' ? payload.iss.trim() : '';
-  if (iss !== expectedIss && iss !== `https://${domain}`) {
+  if (iss !== expectedIss && iss !== `${expectedIss}/`) {
     return null;
   }
 
-  // Validate audience against allowed Auth0 SPA Client IDs
+  // Validate audience against allowed Client IDs
   const allowedAud = new Set<string>(
     (options.allowedClientIds && options.allowedClientIds.length > 0
       ? options.allowedClientIds
       : DEFAULT_AUTH0_CLIENT_IDS
-    ).map((c) => c.trim()).filter(Boolean)
+    )
+      .map((c) => c.trim())
+      .filter(Boolean)
   );
   const audList = Array.isArray(payload.aud)
     ? payload.aud
@@ -313,22 +548,27 @@ export async function verifyAuth0IdTokenJwt(
     return null;
   }
 
-  // Resolve public signing key from Auth0 JWKS (with 1x refresh on key rotation)
-  let keys = await loadJwksForDomain(domain, false);
-  let signingKey = keys.get(header.kid);
-  if (!signingKey) {
-    keys = await loadJwksForDomain(domain, true);
-    signingKey = keys.get(header.kid);
+  // Resolve public signing key from JWKS (with 1x refresh on key rotation)
+  let keys = await loadJwksForDomain(domain, false, options.serviceFetcher);
+  let signingEntry = keys.get(header.kid);
+  if (!signingEntry) {
+    keys = await loadJwksForDomain(domain, true, options.serviceFetcher);
+    signingEntry = keys.get(header.kid);
   }
-  if (!signingKey) {
+  if (!signingEntry || signingEntry.alg !== header.alg) {
     return null;
   }
 
   const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
   const signatureBytes = base64UrlToUint8Array(sigB64);
+  const verifyAlg =
+    signingEntry.alg === 'ES256'
+      ? { name: 'ECDSA', hash: 'SHA-256' }
+      : { name: 'RSASSA-PKCS1-v1_5' };
+
   const verified = await crypto.subtle.verify(
-    'RSASSA-PKCS1-v1_5',
-    signingKey,
+    verifyAlg,
+    signingEntry.key,
     signatureBytes.buffer as ArrayBuffer,
     signingInput
   );
@@ -336,33 +576,19 @@ export async function verifyAuth0IdTokenJwt(
     return null;
   }
 
-  const canonicalUsername = deriveCanonicalUsernameFromClaims(payload);
-  return {
-    sub: payload.sub,
-    email: typeof payload.email === 'string' ? payload.email.toLowerCase() : null,
-    canonicalUsername,
-    aud: matchedAud,
-    iss,
-    exp: payload.exp,
-  };
-}
-
-async function sha256Hex(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  return mapClaimsToIdentity(payload, matchedAud, iss, payload.exp);
 }
 
 /**
- * Verifies an Auth0 OIDC Access Token (opaque or JWE) directly against the server-configured
- * Auth0 tenant's `/userinfo` endpoint (`https://accounts.vz.gay/userinfo`).
+ * Verifies an OIDC Access Token against the server-configured Akun VZ
+ * `/oauth/userinfo` endpoint (with `/userinfo` fallback during transition).
  * Never accepts a client-supplied domain to prevent SSRF.
  */
 export async function verifyAuth0OpaqueUserinfoToken(
   token: string,
   options: {
     auth0Domain?: string | null;
+    serviceFetcher?: ServiceBindingFetcher | null;
   } = {}
 ): Promise<VerifiedAuth0Identity | null> {
   const trimmed = token.trim();
@@ -370,10 +596,7 @@ export async function verifyAuth0OpaqueUserinfoToken(
     return null;
   }
 
-  const domain = (options.auth0Domain || DEFAULT_AUTH0_DOMAIN).trim().toLowerCase();
-  if (!domain || !/^[a-z0-9.-]+$/.test(domain)) {
-    return null;
-  }
+  const domain = normalizeOidcDomain(options.auth0Domain);
 
   const cacheKey = await sha256Hex(`${domain}:${trimmed}`);
   const now = Date.now();
@@ -386,39 +609,39 @@ export async function verifyAuth0OpaqueUserinfoToken(
   const timer = setTimeout(() => controller.abort(), USERINFO_FETCH_TIMEOUT_MS);
 
   try {
-    const res = await fetch(`https://${domain}/userinfo`, {
+    const requestInit: RequestInit = {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${trimmed}`,
         Accept: 'application/json',
       },
       signal: controller.signal,
-    });
+    };
+
+    let res = await fetchFromIdentityHost(
+      domain,
+      '/oauth/userinfo',
+      requestInit,
+      options.serviceFetcher
+    );
+    if (res.status === 404 || res.status === 405) {
+      res = await fetchFromIdentityHost(domain, '/userinfo', requestInit, options.serviceFetcher);
+    }
     if (!res.ok) {
       return null;
     }
 
-    const profile = (await res.json().catch(() => null)) as {
-      sub?: unknown;
-      email?: unknown;
-      nickname?: unknown;
-      preferred_username?: unknown;
-      name?: unknown;
-    } | null;
-
+    const profile = (await res.json().catch(() => null)) as RawOidcClaims | null;
     if (!profile || typeof profile.sub !== 'string' || !profile.sub.trim()) {
       return null;
     }
 
-    const canonicalUsername = deriveCanonicalUsernameFromClaims(profile);
-    const identity: VerifiedAuth0Identity = {
-      sub: profile.sub.trim(),
-      email: typeof profile.email === 'string' ? profile.email.toLowerCase() : null,
-      canonicalUsername,
-      aud: 'auth0_userinfo',
-      iss: `https://${domain}/`,
-      exp: Math.floor(now / 1000) + Math.floor(USERINFO_CACHE_TTL_MS / 1000),
-    };
+    const identity = mapClaimsToIdentity(
+      profile,
+      'vz_userinfo',
+      `https://${domain}`,
+      Math.floor(now / 1000) + Math.floor(USERINFO_CACHE_TTL_MS / 1000)
+    );
 
     if (userinfoCache.size >= USERINFO_CACHE_MAX_ENTRIES) {
       const oldestKey = userinfoCache.keys().next().value;
@@ -471,12 +694,13 @@ export async function verifyApiRequestAuth(
     }
   }
 
-  // 2. Auth0 OIDC ID Token / RS256 JWT verification (primary user authentication)
+  // 2. OIDC ID Token / Access Token JWT verification (ES256 + RS256)
   if (bearerToken && bearerToken.split('.').length === 3) {
     try {
       const identity = await verifyAuth0IdTokenJwt(bearerToken, {
         auth0Domain: options.auth0Domain,
         allowedClientIds: options.allowedClientIds,
+        serviceFetcher: options.serviceFetcher,
       });
       if (identity) {
         return {
@@ -491,7 +715,7 @@ export async function verifyApiRequestAuth(
         return {
           ok: false,
           status: 401,
-          error: 'Gagal memverifikasi sesi Auth0. Silakan login ulang.',
+          error: 'Gagal memverifikasi sesi Akun VZ. Silakan masuk ulang.',
         };
       }
     }
@@ -499,15 +723,16 @@ export async function verifyApiRequestAuth(
       return {
         ok: false,
         status: 401,
-        error: 'Token sesi Auth0 tidak valid atau sudah kedaluwarsa. Silakan login ulang.',
+        error: 'Token sesi Akun VZ tidak valid atau sudah kedaluwarsa. Silakan masuk ulang.',
       };
     }
   }
 
-  // 2b. Optional Auth0 `/userinfo` verification for opaque / JWE / access tokens on ecosystem endpoints
+  // 2b. Optional `/oauth/userinfo` verification for opaque / access tokens on ecosystem endpoints
   if (bearerToken && options.allowOpaqueUserinfoFallback) {
     const userinfoIdentity = await verifyAuth0OpaqueUserinfoToken(bearerToken, {
       auth0Domain: options.auth0Domain,
+      serviceFetcher: options.serviceFetcher,
     });
     if (userinfoIdentity) {
       return {
@@ -520,7 +745,17 @@ export async function verifyApiRequestAuth(
     return {
       ok: false,
       status: 401,
-      error: 'Token sesi Auth0 tidak valid atau sudah kedaluwarsa. Silakan login ulang.',
+      error: 'Token sesi Akun VZ tidak valid atau sudah kedaluwarsa. Silakan masuk ulang.',
+    };
+  }
+
+  // 2c. Verified HttpOnly server-side PKCE session cookie (`vzmail_session`)
+  if (!bearerToken && !relayHeaderToken && options.sessionIdentity) {
+    return {
+      ok: true,
+      mode: 'session_cookie',
+      user: options.sessionIdentity,
+      isPrivileged: false,
     };
   }
 
@@ -537,12 +772,12 @@ export async function verifyApiRequestAuth(
   return {
     ok: false,
     status: 401,
-    error: 'Autentikasi Auth0 SSO diperlukan untuk mengakses endpoint ini.',
+    error: 'Autentikasi Akun VZ diperlukan untuk mengakses endpoint ini.',
   };
 }
 
 /**
- * Verifies that an authenticated Auth0 JWT user owns the target canonical handle.
+ * Verifies that an authenticated Akun VZ user owns the target canonical handle.
  * Privileged relay tokens and local dev preview mode pass through cleanly.
  */
 export function assertCanonicalUserOwnership(
@@ -564,8 +799,7 @@ export function assertCanonicalUserOwnership(
 }
 
 /**
- * Verifies whether an authenticated request belongs to the designated VZ platform admin
- * (by verified Auth0 email match, privileged relay token, or local dev preview fallback).
+ * Verifies whether an authenticated request belongs to the designated VZ platform admin.
  */
 export function isVerifiedAdminAuth(
   auth: Extract<ApiAuthResult, { ok: true }>,
@@ -587,7 +821,7 @@ export type ApiRouteAuthPolicy = 'public' | 'conditional' | 'protected';
 
 /**
  * Shared route-level authentication policy used identically by both Cloudflare Worker
- * and Express Auth0 JWT middleware.
+ * and Express authentication middleware.
  */
 export function classifyApiRouteAuthPolicy(
   pathname: string,
@@ -597,6 +831,14 @@ export function classifyApiRouteAuthPolicy(
   const upperMethod = method.toUpperCase();
 
   if (pathname === '/api/health' && upperMethod === 'GET') {
+    return 'public';
+  }
+  if (
+    pathname === '/api/auth/login-url' ||
+    pathname === '/api/auth/me' ||
+    pathname === '/api/auth/logout' ||
+    pathname === '/api/auth/preview-signin'
+  ) {
     return 'public';
   }
   if (pathname === '/api/links/bio-click' && upperMethod === 'POST') {

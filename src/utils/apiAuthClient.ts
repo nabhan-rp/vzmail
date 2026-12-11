@@ -1,6 +1,7 @@
 /**
- * Client-side API auth bridge that attaches the active Auth0 OIDC ID Token (`__raw`)
- * as an `Authorization: Bearer <jwt>` header on same-origin `/api/*` requests.
+ * Client-side API auth bridge that sends same-origin HttpOnly Akun VZ session cookies
+ * (`credentials: 'same-origin'`) and attaches an optional in-memory OIDC Bearer token
+ * on same-origin `/api/*` requests.
  */
 
 type TokenProvider = () => Promise<string | null>;
@@ -41,6 +42,7 @@ export async function apiFetch(
   const headers = await buildAuthHeaders(init.headers);
   return fetch(input, {
     ...init,
+    credentials: init.credentials ?? 'same-origin',
     headers,
   });
 }

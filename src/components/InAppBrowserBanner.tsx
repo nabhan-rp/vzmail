@@ -69,11 +69,11 @@ export function InAppBrowserBanner({ lang }: InAppBrowserBannerProps) {
             <p className="text-[11px] text-amber-800 dark:text-amber-200/90 mt-0.5">
               {info.platform === 'ios'
                 ? lang === 'id'
-                  ? 'Login SSO Auth0, penyimpanan lokal IndexedDB, dan unduhan berkas (.anf/.eml/QR) bekerja paling stabil di Safari. Ketuk ikon Kompas atau Menu (•••) lalu pilih "Buka di Safari".'
-                  : 'Auth0 SSO login, local IndexedDB storage, and file downloads (.anf/.eml/QR) work best in Safari. Tap the Compass or Menu (•••) icon and choose "Open in Safari".'
+                  ? 'Masuk Akun VZ, penyimpanan kotak masuk lokal, dan unduhan berkas (.anf/.eml/QR) bekerja paling stabil di Safari. Ketuk ikon Kompas atau Menu (•••) lalu pilih "Buka di Safari".'
+                  : 'Akun VZ sign-in, local mailbox storage, and file downloads (.anf/.eml/QR) work best in Safari. Tap the Compass or Menu (•••) icon and choose "Open in Safari".'
                 : lang === 'id'
-                  ? 'Login SSO Auth0, penyimpanan lokal IndexedDB, dan unduhan berkas (.anf/.eml/QR) sering dibatasi di WebView. Buka di Chrome atau browser utama perangkat Anda.'
-                  : 'Auth0 SSO login, local IndexedDB storage, and file downloads (.anf/.eml/QR) may be restricted inside WebViews. Open in Chrome or your system browser.'}
+                  ? 'Masuk Akun VZ, penyimpanan kotak masuk lokal, dan unduhan berkas (.anf/.eml/QR) sering dibatasi di WebView. Buka di Chrome atau browser utama perangkat Anda.'
+                  : 'Akun VZ sign-in, local mailbox storage, and file downloads (.anf/.eml/QR) may be restricted inside WebViews. Open in Chrome or your system browser.'}
             </p>
           </div>
         </div>

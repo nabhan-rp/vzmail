@@ -105,9 +105,36 @@ import {
   type SeoRouteKind,
 } from '../src/utils/seoConfig.ts';
 import {
+  constantTimeSecretMatch,
   isLocalDevHostname,
+  isSameOriginMutationRequest,
   isVerifiedAdminAuth,
+  normalizeOidcDomain,
+  sha256Hex,
+  type ServiceBindingFetcher,
+  type VerifiedAuth0Identity,
 } from '../src/utils/auth0JwtVerify.ts';
+import {
+  VZ_DEFAULT_OIDC_CLIENT_ID,
+  VZ_DEFAULT_OIDC_SCOPE,
+  VZ_PKCE_TTL_SECONDS,
+  VZ_SESSION_TTL_SECONDS,
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  buildVzAuthorizeUrl,
+  buildVzLogoutUrl,
+  callVzAccountsActivateMail,
+  callVzAccountsSecurityOverview,
+  computePkceChallengeS256,
+  exchangeVzAuthorizationCode,
+  extractInternalRpcIdentity,
+  generateRandomBase64Url,
+  readSessionTokenFromCookieHeader,
+  sanitizeReturnToPath,
+  type EcosystemUserSummaryPayload,
+  type VzPkceTransaction,
+  type VzStoredSession,
+} from '../src/utils/vzOidcSession.ts';
 import {
   buildVzEcosystemCorsHeaders,
   resolveTurnstileSecretKey,
@@ -169,6 +196,7 @@ export interface SendEmailBinding {
 
 export interface WorkerEnv {
   ASSETS?: Fetcher;
+  VZACCOUNTS?: ServiceBindingFetcher;
   MAIL_TRANSIT_KV?: KVNamespace;
   LINKS_KV?: KVNamespace;
   LINKS_DB?: D1Database;
@@ -178,6 +206,10 @@ export interface WorkerEnv {
   APP_DOMAIN?: string;
   LINKS_DOMAIN?: string;
   PRIMARY_MAIL_DOMAIN?: string;
+  VZ_OIDC_ISSUER?: string;
+  VZ_OIDC_CLIENT_ID?: string;
+  VZ_ECOSYSTEM_CLIENT_IDS?: string;
+  INTERNAL_RPC_SECRET?: string;
   AUTH0_DOMAIN?: string;
   AUTH0_MAIL_CLIENT_ID?: string;
   AUTH0_LINKS_CLIENT_ID?: string;
@@ -1289,6 +1321,8 @@ let d1SchemaInitPromise: Promise<boolean> | null = null;
 const D1_BOOTSTRAP_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS bio_profiles (
     username TEXT PRIMARY KEY,
+    owner_sub TEXT,
+    owner_email TEXT,
     display_name TEXT NOT NULL DEFAULT '',
     headline TEXT NOT NULL DEFAULT '',
     bio TEXT NOT NULL DEFAULT '',
@@ -1302,6 +1336,8 @@ const D1_BOOTSTRAP_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS bio_pages (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL,
+    owner_sub TEXT,
+    owner_email TEXT,
     page_slug TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
@@ -1341,6 +1377,8 @@ const D1_BOOTSTRAP_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS shortlinks (
     slug TEXT PRIMARY KEY,
     owner_user TEXT,
+    owner_sub TEXT,
+    owner_email TEXT,
     title TEXT NOT NULL DEFAULT '',
     target_url TEXT NOT NULL,
     is_custom_slug INTEGER NOT NULL DEFAULT 0,
@@ -1373,6 +1411,8 @@ const D1_BOOTSTRAP_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS mail_blocklist (
     id TEXT PRIMARY KEY,
     owner_user TEXT NOT NULL,
+    owner_sub TEXT,
+    owner_email TEXT,
     match_type TEXT NOT NULL,
     pattern TEXT NOT NULL,
     reason TEXT NOT NULL DEFAULT '',
@@ -1406,7 +1446,7 @@ const D1_BOOTSTRAP_STATEMENTS: readonly string[] = [
 ];
 
 /**
- * Ensures all 7 VZ Links tables and indexes exist in Cloudflare D1 (`LINKS_DB`).
+ * Ensures all 10 VZ Links/Mail tables and indexes exist in Cloudflare D1 (`LINKS_DB`).
  * Cached once per Worker isolate so subsequent requests incur zero DDL latency.
  * If D1 fails transiently, resets the cache and returns false so callers fall back to `LINKS_KV`.
  */
@@ -1421,16 +1461,24 @@ async function ensureLinksD1Schema(env: WorkerEnv): Promise<boolean> {
         await db.batch(D1_BOOTSTRAP_STATEMENTS.map((sql) => db.prepare(sql)));
 
         // Safe incremental column checks for pre-existing D1 databases created before newer columns
-        const [profileColsRes, pageColsRes, shortlinkColsRes] = await Promise.all([
+        const [profileColsRes, pageColsRes, shortlinkColsRes, blocklistColsRes] = await Promise.all([
           db.prepare('PRAGMA table_info(bio_profiles)').all<{ name: string }>(),
           db.prepare('PRAGMA table_info(bio_pages)').all<{ name: string }>(),
           db.prepare('PRAGMA table_info(shortlinks)').all<{ name: string }>(),
+          db.prepare('PRAGMA table_info(mail_blocklist)').all<{ name: string }>(),
         ]);
         const profileCols = new Set((profileColsRes.results || []).map((c) => c.name));
         const pageCols = new Set((pageColsRes.results || []).map((c) => c.name));
         const shortlinkCols = new Set((shortlinkColsRes.results || []).map((c) => c.name));
+        const blocklistCols = new Set((blocklistColsRes.results || []).map((c) => c.name));
 
         const alterStmts: D1PreparedStatement[] = [];
+        if (!profileCols.has('owner_sub')) {
+          alterStmts.push(db.prepare('ALTER TABLE bio_profiles ADD COLUMN owner_sub TEXT'));
+        }
+        if (!profileCols.has('owner_email')) {
+          alterStmts.push(db.prepare('ALTER TABLE bio_profiles ADD COLUMN owner_email TEXT'));
+        }
         if (!profileCols.has('indexing_mode')) {
           alterStmts.push(
             db.prepare("ALTER TABLE bio_profiles ADD COLUMN indexing_mode TEXT NOT NULL DEFAULT 'none'")
@@ -1446,6 +1494,12 @@ async function ensureLinksD1Schema(env: WorkerEnv): Promise<boolean> {
             db.prepare('ALTER TABLE bio_profiles ADD COLUMN deactivated_at TEXT')
           );
         }
+        if (!pageCols.has('owner_sub')) {
+          alterStmts.push(db.prepare('ALTER TABLE bio_pages ADD COLUMN owner_sub TEXT'));
+        }
+        if (!pageCols.has('owner_email')) {
+          alterStmts.push(db.prepare('ALTER TABLE bio_pages ADD COLUMN owner_email TEXT'));
+        }
         if (!pageCols.has('avatar_url')) {
           alterStmts.push(
             db.prepare("ALTER TABLE bio_pages ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''")
@@ -1456,14 +1510,33 @@ async function ensureLinksD1Schema(env: WorkerEnv): Promise<boolean> {
             db.prepare("ALTER TABLE bio_pages ADD COLUMN qr_design_json TEXT NOT NULL DEFAULT ''")
           );
         }
+        if (!shortlinkCols.has('owner_sub')) {
+          alterStmts.push(db.prepare('ALTER TABLE shortlinks ADD COLUMN owner_sub TEXT'));
+        }
+        if (!shortlinkCols.has('owner_email')) {
+          alterStmts.push(db.prepare('ALTER TABLE shortlinks ADD COLUMN owner_email TEXT'));
+        }
         if (!shortlinkCols.has('path_mode')) {
           alterStmts.push(
             db.prepare("ALTER TABLE shortlinks ADD COLUMN path_mode TEXT NOT NULL DEFAULT 'legacy_s'")
           );
         }
+        if (!blocklistCols.has('owner_sub')) {
+          alterStmts.push(db.prepare('ALTER TABLE mail_blocklist ADD COLUMN owner_sub TEXT'));
+        }
+        if (!blocklistCols.has('owner_email')) {
+          alterStmts.push(db.prepare('ALTER TABLE mail_blocklist ADD COLUMN owner_email TEXT'));
+        }
         if (alterStmts.length > 0) {
           await db.batch(alterStmts);
         }
+
+        // Ensure Dual-Identity indexes exist after columns are guaranteed present
+        await db.batch([
+          db.prepare('CREATE INDEX IF NOT EXISTS idx_bio_profiles_owner_sub ON bio_profiles(owner_sub)'),
+          db.prepare('CREATE INDEX IF NOT EXISTS idx_shortlinks_owner_sub ON shortlinks(owner_sub)'),
+          db.prepare('CREATE INDEX IF NOT EXISTS idx_mail_blocklist_owner_sub ON mail_blocklist(owner_sub)'),
+        ]);
 
         d1SchemaReady = true;
         logInfo('d1_schema_bootstrapped', { tables: 10, migratedCols: alterStmts.length });
@@ -3578,6 +3651,442 @@ async function emptyRecycleBinForOwner(
   return purgedCount;
 }
 
+function getWorkerOidcDomain(env: WorkerEnv): string {
+  return normalizeOidcDomain(env.VZ_OIDC_ISSUER || env.AUTH0_DOMAIN || 'accounts.vz.gay');
+}
+
+function getWorkerOidcClientId(env: WorkerEnv): string {
+  return (env.VZ_OIDC_CLIENT_ID || VZ_DEFAULT_OIDC_CLIENT_ID).trim() || VZ_DEFAULT_OIDC_CLIENT_ID;
+}
+
+function getSessionKv(env: WorkerEnv): KVNamespace | null {
+  return env.MAIL_TRANSIT_KV || env.LINKS_KV || null;
+}
+
+async function loadWorkerSessionRecord(
+  request: Request,
+  env: WorkerEnv
+): Promise<{ rawToken: string; sessionKey: string; session: VzStoredSession } | null> {
+  const kv = getSessionKv(env);
+  if (!kv) return null;
+  const rawToken = readSessionTokenFromCookieHeader(request.headers.get('Cookie'));
+  if (!rawToken) return null;
+  const sessionKey = `vz_sess:${await sha256Hex(rawToken)}`;
+  const stored = (await kv.get(sessionKey, 'json').catch(() => null)) as VzStoredSession | null;
+  if (!stored || !stored.user || !stored.user.sub) {
+    return null;
+  }
+  if (stored.expiresAt && new Date(stored.expiresAt).getTime() <= Date.now()) {
+    await kv.delete(sessionKey).catch(() => {});
+    return null;
+  }
+  return { rawToken, sessionKey, session: stored };
+}
+
+async function loadWorkerSessionIdentity(
+  request: Request,
+  env: WorkerEnv
+): Promise<VerifiedAuth0Identity | null> {
+  const record = await loadWorkerSessionRecord(request, env);
+  return record ? record.session.user : null;
+}
+
+async function handleOidcCallbackRequest(
+  request: Request,
+  url: URL,
+  env: WorkerEnv
+): Promise<Response> {
+  const errorParam = (url.searchParams.get('error') || '').trim();
+  if (errorParam) {
+    const desc = (url.searchParams.get('error_description') || errorParam).slice(0, 180);
+    return Response.redirect(
+      `${url.origin}/?auth_error=${encodeURIComponent(desc)}`,
+      302
+    );
+  }
+
+  const code = (url.searchParams.get('code') || '').trim();
+  const state = (url.searchParams.get('state') || '').trim();
+  const kv = getSessionKv(env);
+
+  if (!code || !state || !kv) {
+    return Response.redirect(
+      `${url.origin}/?auth_error=${encodeURIComponent('Parameter sesi Akun VZ tidak lengkap atau penyimpanan sesi tidak tersedia.')}`,
+      302
+    );
+  }
+
+  const pkceKey = `vz_pkce:${await sha256Hex(state)}`;
+  const pkceTx = (await kv.get(pkceKey, 'json').catch(() => null)) as VzPkceTransaction | null;
+  await kv.delete(pkceKey).catch(() => {});
+
+  if (!pkceTx || pkceTx.state !== state || !pkceTx.codeVerifier) {
+    return Response.redirect(
+      `${url.origin}/?auth_error=${encodeURIComponent('Sesi login Akun VZ telah kedaluwarsa. Silakan coba masuk kembali.')}`,
+      302
+    );
+  }
+
+  const oidcDomain = getWorkerOidcDomain(env);
+  const clientId = getWorkerOidcClientId(env);
+  const exchanged = await exchangeVzAuthorizationCode({
+    oidcDomain,
+    clientId,
+    code,
+    redirectUri: pkceTx.redirectUri,
+    codeVerifier: pkceTx.codeVerifier,
+    allowedClientIds: [clientId],
+    serviceFetcher: env.VZACCOUNTS || null,
+  });
+
+  if (!exchanged.ok) {
+    return Response.redirect(
+      `${url.origin}/?auth_error=${encodeURIComponent(exchanged.error)}`,
+      302
+    );
+  }
+
+  const rawSessionToken = generateRandomBase64Url(32);
+  const sessionKey = `vz_sess:${await sha256Hex(rawSessionToken)}`;
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + VZ_SESSION_TTL_SECONDS * 1000).toISOString();
+
+  const storedSession: VzStoredSession = {
+    user: exchanged.user,
+    idToken: exchanged.idToken,
+    accessToken: exchanged.accessToken,
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+    expiresAt,
+  };
+
+  await kv.put(sessionKey, JSON.stringify(storedSession), {
+    expirationTtl: VZ_SESSION_TTL_SECONDS,
+  });
+
+  const returnTo = sanitizeReturnToPath(pkceTx.returnTo);
+  const cookieHeader = buildSessionCookieHeader(rawSessionToken, {
+    isHttps: url.protocol === 'https:',
+    isPreviewHost: isLocalDevHostname(url.hostname),
+    maxAgeSeconds: VZ_SESSION_TTL_SECONDS,
+  });
+
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: `${url.origin}${returnTo}`,
+      'Set-Cookie': cookieHeader,
+      'Cache-Control': 'no-store, max-age=0',
+    },
+  });
+}
+
+function buildDualIdentityWhereClause(
+  handleColumn: string,
+  subColumn: string,
+  emailColumn: string,
+  identity: ReturnType<typeof extractInternalRpcIdentity>
+): { clause: string; params: string[] } | null {
+  const parts: string[] = [];
+  const params: string[] = [];
+
+  if (identity.subs.length > 0) {
+    parts.push(`${subColumn} IN (${identity.subs.map(() => '?').join(', ')})`);
+    params.push(...identity.subs);
+  }
+  if (identity.emails.length > 0) {
+    parts.push(`LOWER(${emailColumn}) IN (${identity.emails.map(() => '?').join(', ')})`);
+    params.push(...identity.emails);
+  }
+  if (identity.handles.length > 0) {
+    parts.push(`${handleColumn} IN (${identity.handles.map(() => '?').join(', ')})`);
+    params.push(...identity.handles);
+  }
+
+  if (parts.length === 0) return null;
+  return { clause: `(${parts.join(' OR ')})`, params };
+}
+
+/**
+ * Strictly READ-ONLY internal Service Binding RPC handler for `vzdashboard` (`myaccount.vz.gay`).
+ * Verifies `X-VZ-Internal-Secret` constant-time against `env.INTERNAL_RPC_SECRET`.
+ * NEVER executes INSERT, UPDATE, or DELETE statements.
+ */
+async function handleInternalRpcRequest(
+  request: Request,
+  url: URL,
+  env: WorkerEnv
+): Promise<Response> {
+  const expectedSecret = (env.INTERNAL_RPC_SECRET || '').trim();
+  const providedSecret = (
+    request.headers.get('X-VZ-Internal-Secret') ||
+    request.headers.get('X-VZ-Service-Secret') ||
+    ''
+  ).trim();
+
+  if (!expectedSecret || !providedSecret) {
+    return jsonResponse({ ok: false, error: 'Unauthorized internal RPC request.' }, 401);
+  }
+
+  const secretOk = await constantTimeSecretMatch(providedSecret, expectedSecret);
+  if (!secretOk) {
+    return jsonResponse({ ok: false, error: 'Unauthorized internal RPC request.' }, 401);
+  }
+
+  if (request.method !== 'GET') {
+    return jsonResponse({ ok: false, error: 'Method not allowed on read-only internal RPC.' }, 405);
+  }
+
+  const identity = extractInternalRpcIdentity((name) => request.headers.get(name));
+  const primaryDomain = getPrimaryDomain(env);
+  const d1Ready = env.LINKS_DB ? await ensureLinksD1Schema(env) : false;
+
+  // 1. GET /internal/v1/user-summary?serviceId=<mail|links>&domain=<domain>
+  if (url.pathname === '/internal/v1/user-summary') {
+    const rawServiceId = (url.searchParams.get('serviceId') || '').trim().toLowerCase();
+    const rawDomain = (url.searchParams.get('domain') || '').trim().toLowerCase();
+    const isMailService =
+      rawServiceId === 'mail' ||
+      rawServiceId === 'vzmail' ||
+      rawServiceId === 'vz-mail' ||
+      rawDomain.startsWith('mail.');
+
+    if (isMailService) {
+      let blocklistCount = 0;
+      let lastBlockAt: string | null = null;
+      let pendingTransitCount = 0;
+      let outboundUsedToday = 0;
+      let seededBefore = false;
+
+      if (d1Ready && env.LINKS_DB) {
+        const where = buildDualIdentityWhereClause(
+          'owner_user',
+          'owner_sub',
+          'owner_email',
+          identity
+        );
+        if (where) {
+          const row = await env.LINKS_DB.prepare(
+            `SELECT COUNT(*) AS cnt, MAX(created_at) AS last_at FROM mail_blocklist WHERE ${where.clause}`
+          )
+            .bind(...where.params)
+            .first<{ cnt: number; last_at: string | null }>()
+            .catch(() => null);
+          blocklistCount = Number(row?.cnt || 0);
+          lastBlockAt = row?.last_at || null;
+        }
+      }
+
+      if (env.MAIL_TRANSIT_KV && identity.primaryHandle) {
+        const handle = identity.primaryHandle;
+        const todayKey = `quota:${handle}:${new Date().toISOString().slice(0, 10)}`;
+        const [queueList, seededMarker, quotaRaw] = await Promise.all([
+          env.MAIL_TRANSIT_KV.list({ prefix: `q:${handle}:`, limit: 50 }).catch(() => ({
+            keys: [],
+          })),
+          env.MAIL_TRANSIT_KV.get(`meta:seeded:${handle}`).catch(() => null),
+          env.MAIL_TRANSIT_KV.get(todayKey).catch(() => null),
+        ]);
+        pendingTransitCount = queueList.keys.length;
+        seededBefore = seededMarker === '1';
+        outboundUsedToday = Math.max(0, Number(quotaRaw || 0) || 0);
+      }
+
+      const primaryAddress =
+        identity.vzMail || (identity.primaryHandle ? `${identity.primaryHandle}@${primaryDomain}` : null);
+      const hasActivity =
+        seededBefore || pendingTransitCount > 0 || outboundUsedToday > 0 || blocklistCount > 0;
+
+      const payload: EcosystemUserSummaryPayload = {
+        ok: true,
+        serviceId: rawServiceId || 'mail',
+        hasActivity,
+        summaryId: primaryAddress
+          ? hasActivity
+            ? `Kotak masuk ${primaryAddress} aktif (${pendingTransitCount} pesan menunggu sinkronisasi).`
+            : `Alamat ${primaryAddress} siap diaktifkan di mail.vz.gay.`
+          : 'VZ Mail siap digunakan.',
+        summaryEn: primaryAddress
+          ? hasActivity
+            ? `Inbox ${primaryAddress} active (${pendingTransitCount} packets awaiting sync).`
+            : `Address ${primaryAddress} is ready to activate on mail.vz.gay.`
+          : 'VZ Mail is ready.',
+        highlights: [
+          ...(primaryAddress
+            ? [{ labelId: 'Alamat email', labelEn: 'Email address', value: primaryAddress }]
+            : []),
+          {
+            labelId: 'Antrean transit',
+            labelEn: 'Transit queue',
+            value: String(pendingTransitCount),
+          },
+          {
+            labelId: 'Aturan blokir',
+            labelEn: 'Blocklist rules',
+            value: String(blocklistCount),
+          },
+        ],
+        lastActivityAt: lastBlockAt,
+      };
+      return jsonResponse(payload as unknown as Record<string, unknown>);
+    }
+
+    // VZ Links summary (shortlinks + bio profile/pages)
+    let shortlinkCount = 0;
+    let totalClicks = 0;
+    let lastShortlinkAt: string | null = null;
+    let bioPageCount = 0;
+    let bioActive = false;
+    let lastBioAt: string | null = null;
+
+    if (d1Ready && env.LINKS_DB) {
+      const shortWhere = buildDualIdentityWhereClause(
+        'owner_user',
+        'owner_sub',
+        'owner_email',
+        identity
+      );
+      const bioWhere = buildDualIdentityWhereClause(
+        'username',
+        'owner_sub',
+        'owner_email',
+        identity
+      );
+
+      const [shortRow, profileRow, pagesRow] = await Promise.all([
+        shortWhere
+          ? env.LINKS_DB.prepare(
+              `SELECT COUNT(*) AS cnt, COALESCE(SUM(clicks), 0) AS total_clicks, MAX(COALESCE(last_clicked_at, created_at)) AS last_at FROM shortlinks WHERE ${shortWhere.clause}`
+            )
+              .bind(...shortWhere.params)
+              .first<{ cnt: number; total_clicks: number; last_at: string | null }>()
+              .catch(() => null)
+          : Promise.resolve(null),
+        bioWhere
+          ? env.LINKS_DB.prepare(
+              `SELECT username, is_deactivated, updated_at FROM bio_profiles WHERE ${bioWhere.clause} LIMIT 1`
+            )
+              .bind(...bioWhere.params)
+              .first<{ username: string; is_deactivated: number; updated_at: string | null }>()
+              .catch(() => null)
+          : Promise.resolve(null),
+        bioWhere
+          ? env.LINKS_DB.prepare(
+              `SELECT COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM bio_pages WHERE ${bioWhere.clause}`
+            )
+              .bind(...bioWhere.params)
+              .first<{ cnt: number; last_at: string | null }>()
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      shortlinkCount = Number(shortRow?.cnt || 0);
+      totalClicks = Number(shortRow?.total_clicks || 0);
+      lastShortlinkAt = shortRow?.last_at || null;
+      bioActive = Boolean(profileRow && !profileRow.is_deactivated);
+      bioPageCount = Number(pagesRow?.cnt || 0);
+      lastBioAt = pagesRow?.last_at || profileRow?.updated_at || null;
+    }
+
+    const lastActivityAt =
+      lastShortlinkAt && lastBioAt
+        ? lastShortlinkAt > lastBioAt
+          ? lastShortlinkAt
+          : lastBioAt
+        : lastShortlinkAt || lastBioAt || null;
+    const hasActivity = shortlinkCount > 0 || bioActive || bioPageCount > 0;
+    const bioSubdomain = identity.primaryHandle ? `${identity.primaryHandle}.${primaryDomain}` : null;
+
+    const payload: EcosystemUserSummaryPayload = {
+      ok: true,
+      serviceId: rawServiceId || 'links',
+      hasActivity,
+      summaryId: hasActivity
+        ? `${shortlinkCount} tautan singkat (${totalClicks} klik) & ${bioPageCount} halaman bio.`
+        : 'Belum ada tautan singkat atau halaman bio aktif.',
+      summaryEn: hasActivity
+        ? `${shortlinkCount} shortlinks (${totalClicks} clicks) & ${bioPageCount} bio pages.`
+        : 'No active shortlinks or bio pages yet.',
+      highlights: [
+        { labelId: 'Tautan singkat', labelEn: 'Shortlinks', value: String(shortlinkCount) },
+        { labelId: 'Total klik', labelEn: 'Total clicks', value: String(totalClicks) },
+        ...(bioSubdomain
+          ? [
+              {
+                labelId: 'Halaman bio',
+                labelEn: 'Bio domain',
+                value: bioActive ? bioSubdomain : 'Belum aktif',
+              },
+            ]
+          : []),
+      ],
+      lastActivityAt,
+    };
+    return jsonResponse(payload as unknown as Record<string, unknown>);
+  }
+
+  // 2. GET /internal/v1/mail/aliases-summary
+  if (url.pathname === '/internal/v1/mail/aliases-summary') {
+    const handle = identity.primaryHandle;
+    const primaryAddress =
+      identity.vzMail || (handle ? `${handle}@${primaryDomain}` : null);
+    const pairedBioDomain = handle ? `${handle}.${primaryDomain}` : null;
+
+    let blocklistRuleCount = 0;
+    let pendingTransitCount = 0;
+
+    if (d1Ready && env.LINKS_DB) {
+      const where = buildDualIdentityWhereClause(
+        'owner_user',
+        'owner_sub',
+        'owner_email',
+        identity
+      );
+      if (where) {
+        const row = await env.LINKS_DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM mail_blocklist WHERE ${where.clause}`
+        )
+          .bind(...where.params)
+          .first<{ cnt: number }>()
+          .catch(() => null);
+        blocklistRuleCount = Number(row?.cnt || 0);
+      }
+    }
+
+    if (env.MAIL_TRANSIT_KV && handle) {
+      const queueList = await env.MAIL_TRANSIT_KV.list({
+        prefix: `q:${handle}:`,
+        limit: 50,
+      }).catch(() => ({ keys: [] }));
+      pendingTransitCount = queueList.keys.length;
+    }
+
+    const dottedExample =
+      handle && handle.length >= 3
+        ? `${handle.slice(0, 2)}.${handle.slice(2)}@${primaryDomain}`
+        : null;
+    const plusExample = handle ? `${handle}+tag@${primaryDomain}` : null;
+
+    return jsonResponse({
+      ok: true,
+      canonicalUsername: handle,
+      primaryAddress,
+      primaryDomain,
+      pairedBioDomain,
+      aliasRouting: {
+        dotInsensitive: true,
+        plusAddressing: true,
+        examples: [plusExample, dottedExample].filter(Boolean),
+      },
+      blocklistRuleCount,
+      pendingTransitCount,
+      retentionPolicy: 'EPHEMERAL_POP_AND_PURGE',
+    });
+  }
+
+  return jsonResponse({ ok: false, error: 'Internal RPC endpoint not found.' }, 404);
+}
+
 async function handleApiRequest(
   request: Request,
   url: URL,
@@ -3613,6 +4122,8 @@ async function handleApiRequest(
       ok: true,
       service: 'vzmail',
       primaryDomain,
+      oidcIssuer: `https://${getWorkerOidcDomain(env)}`,
+      oidcClientId: getWorkerOidcClientId(env),
       retentionPolicy: 'EPHEMERAL_POP_AND_PURGE',
       outboundProviderMode: (env.OUTBOUND_PROVIDER || 'auto').trim().toLowerCase(),
       activeOutboundProvider,
@@ -3625,6 +4136,8 @@ async function handleApiRequest(
       d1SchemaReady: d1Ready,
       mediaStorageEngine: getMediaStorageEngine(env),
       bindings: {
+        vzAccountsBinding: Boolean(env.VZACCOUNTS),
+        internalRpcSecretConfigured: Boolean((env.INTERNAL_RPC_SECRET || '').trim()),
         mailTransitKv: Boolean(env.MAIL_TRANSIT_KV),
         linksKv: Boolean(env.LINKS_KV),
         linksDb: Boolean(env.LINKS_DB),
@@ -3661,8 +4174,174 @@ async function handleApiRequest(
     });
   }
 
-  // Dedicated Auth0 RS256 OIDC ID Token JWT + Relay Token Verification Middleware
-  const authMiddleware = await runWorkerAuthMiddleware(request, url, env, jsonResponse);
+  // Public Akun VZ OIDC PKCE (S256) Session Endpoints
+  if (url.pathname === '/api/auth/login-url' && request.method === 'GET') {
+    const kv = getSessionKv(env);
+    if (!kv) {
+      return jsonResponse(
+        { ok: false, error: 'Penyimpanan sesi sementara tidak tersedia pada server ini.' },
+        503
+      );
+    }
+    const oidcDomain = getWorkerOidcDomain(env);
+    const clientId = getWorkerOidcClientId(env);
+    const redirectUri = `${url.origin}/auth/callback`;
+    const returnTo = sanitizeReturnToPath(url.searchParams.get('returnTo'));
+    const screenHint =
+      url.searchParams.get('screen_hint') === 'signup' ? ('signup' as const) : undefined;
+
+    const state = generateRandomBase64Url(24);
+    const codeVerifier = generateRandomBase64Url(48);
+    const codeChallenge = await computePkceChallengeS256(codeVerifier);
+
+    const pkceTx: VzPkceTransaction = {
+      state,
+      codeVerifier,
+      redirectUri,
+      returnTo,
+      createdAt: new Date().toISOString(),
+    };
+    const pkceKey = `vz_pkce:${await sha256Hex(state)}`;
+    await kv.put(pkceKey, JSON.stringify(pkceTx), { expirationTtl: VZ_PKCE_TTL_SECONDS });
+
+    const authorizeUrl = buildVzAuthorizeUrl({
+      oidcDomain,
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge,
+      scope: VZ_DEFAULT_OIDC_SCOPE,
+      screenHint,
+    });
+
+    return jsonResponse({
+      ok: true,
+      authorizeUrl,
+      redirectUri,
+      clientId,
+    });
+  }
+
+  if (url.pathname === '/api/auth/me' && request.method === 'GET') {
+    const sessionRecord = await loadWorkerSessionRecord(request, env);
+    if (!sessionRecord) {
+      return jsonResponse({
+        ok: true,
+        authenticated: false,
+        user: null,
+        bearerToken: null,
+      });
+    }
+
+    let user = sessionRecord.session.user;
+    // Refresh live activation & 1x username change status from `vzaccounts` when configured
+    if (env.INTERNAL_RPC_SECRET && user.sub) {
+      const overview = await callVzAccountsSecurityOverview({
+        oidcDomain: getWorkerOidcDomain(env),
+        internalRpcSecret: env.INTERNAL_RPC_SECRET,
+        userId: user.sub,
+        serviceFetcher: env.VZACCOUNTS || null,
+      });
+      if (overview) {
+        const nextUsername = overview.username || user.canonicalUsername;
+        const nextVzMail = overview.vzMail || user.vzMail || `${nextUsername}@${primaryDomain}`;
+        const nextActivated =
+          typeof overview.vzMailActivated === 'boolean'
+            ? overview.vzMailActivated
+            : user.vzMailActivated;
+        const nextEligible =
+          typeof overview.oneTimeUsernameEligible === 'boolean'
+            ? overview.oneTimeUsernameEligible
+            : user.oneTimeUsernameEligible;
+
+        if (
+          nextUsername !== user.canonicalUsername ||
+          nextVzMail !== user.vzMail ||
+          nextActivated !== user.vzMailActivated ||
+          nextEligible !== user.oneTimeUsernameEligible
+        ) {
+          user = {
+            ...user,
+            canonicalUsername: nextUsername,
+            vzMail: nextVzMail,
+            vzMailActivated: nextActivated,
+            oneTimeUsernameEligible: nextEligible,
+          };
+          const kv = getSessionKv(env);
+          if (kv) {
+            const updatedSession: VzStoredSession = {
+              ...sessionRecord.session,
+              user,
+              updatedAt: new Date().toISOString(),
+            };
+            ctx.waitUntil(
+              kv.put(sessionRecord.sessionKey, JSON.stringify(updatedSession), {
+                expirationTtl: VZ_SESSION_TTL_SECONDS,
+              })
+            );
+          }
+        }
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      authenticated: true,
+      user: {
+        sub: user.sub,
+        email: user.email,
+        username: user.canonicalUsername,
+        displayName: user.name || user.canonicalUsername,
+        vzMail: user.vzMail || `${user.canonicalUsername}@${primaryDomain}`,
+        vzMailActivated: Boolean(user.vzMailActivated),
+        oneTimeUsernameEligible: Boolean(user.oneTimeUsernameEligible),
+        legacyAuth0Sub: user.legacyAuth0Sub || null,
+        birthdate: user.birthdate || null,
+        gender: user.gender || null,
+      },
+      bearerToken: sessionRecord.session.idToken || sessionRecord.session.accessToken || null,
+    });
+  }
+
+  if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
+    if (
+      !isSameOriginMutationRequest(
+        request.method,
+        url.origin,
+        request.headers.get('Origin'),
+        request.headers.get('Referer')
+      )
+    ) {
+      return jsonResponse({ ok: false, error: 'Permintaan lintas asal ditolak.' }, 403);
+    }
+
+    const sessionRecord = await loadWorkerSessionRecord(request, env);
+    const kv = getSessionKv(env);
+    if (sessionRecord && kv) {
+      await kv.delete(sessionRecord.sessionKey).catch(() => {});
+    }
+
+    const clearCookie = buildClearSessionCookieHeader({
+      isHttps: url.protocol === 'https:',
+      isPreviewHost: isLocalDevHostname(url.hostname),
+    });
+    const logoutUrl = buildVzLogoutUrl(getWorkerOidcDomain(env), url.origin);
+
+    return jsonResponse(
+      { ok: true, logoutUrl },
+      200,
+      { 'Set-Cookie': clearCookie }
+    );
+  }
+
+  // Dedicated Akun VZ OIDC (ES256/RS256) JWT, HttpOnly Session Cookie & Relay Token Middleware
+  const authMiddleware = await runWorkerAuthMiddleware(
+    request,
+    url,
+    env,
+    jsonResponse,
+    (req) => loadWorkerSessionIdentity(req, env)
+  );
   if (!authMiddleware.ok) {
     return attachCorsHeaders(authMiddleware.response, shortlinkCorsHeaders);
   }
@@ -4021,6 +4700,107 @@ async function handleApiRequest(
       seeded,
       alreadySeeded,
       seedPacket: env.MAIL_TRANSIT_KV ? null : seedPacket,
+    });
+  }
+
+  // 4.1 POST /api/mail/activate-opt-in — Explicit user consent gate to activate reserved @imy.li mailbox
+  if (url.pathname === '/api/mail/activate-opt-in' && request.method === 'POST') {
+    const parsed = await readBoundedJson<{ acceptTerms?: boolean; username?: string }>(request);
+    if (!parsed.ok) {
+      return jsonResponse({ ok: false, error: parsed.error }, parsed.status);
+    }
+
+    if (parsed.data.acceptTerms !== true) {
+      return jsonResponse(
+        {
+          ok: false,
+          error:
+            'Anda harus menyetujui Syarat & Ketentuan serta Kebijakan Privasi sebelum mengaktifkan VZ Mail.',
+        },
+        400
+      );
+    }
+
+    const activeUser = verifiedAuth?.user || null;
+    const targetUsername = sanitizeHandle(
+      activeUser?.canonicalUsername || String(parsed.data.username || 'fadhil')
+    );
+    const reservedCheck = checkReservedUsername(targetUsername);
+    if (reservedCheck.isReserved) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: `Nama pengguna "${targetUsername}" dicadangkan oleh sistem dan tidak dapat diaktifkan sebagai alamat VZ Mail.`,
+        },
+        403
+      );
+    }
+
+    let vzMail = activeUser?.vzMail || `${targetUsername}@${primaryDomain}`;
+    let vzMailActivatedAt = new Date().toISOString();
+
+    if (activeUser && activeUser.sub) {
+      const activation = await callVzAccountsActivateMail({
+        oidcDomain: getWorkerOidcDomain(env),
+        internalRpcSecret: env.INTERNAL_RPC_SECRET,
+        userId: activeUser.sub,
+        acceptTerms: true,
+        serviceFetcher: env.VZACCOUNTS || null,
+      });
+      if (!activation.ok) {
+        return jsonResponse({ ok: false, error: activation.error }, activation.status);
+      }
+      vzMail = activation.vzMail || vzMail;
+      vzMailActivatedAt = activation.vzMailActivatedAt || vzMailActivatedAt;
+
+      // Update active KV session so subsequent /api/auth/me immediately returns vzMailActivated = true
+      const sessionRecord = await loadWorkerSessionRecord(request, env);
+      const kv = getSessionKv(env);
+      if (sessionRecord && kv) {
+        const updatedSession: VzStoredSession = {
+          ...sessionRecord.session,
+          user: {
+            ...sessionRecord.session.user,
+            vzMail,
+            vzMailActivated: true,
+            oneTimeUsernameEligible: false,
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        await kv.put(sessionRecord.sessionKey, JSON.stringify(updatedSession), {
+          expirationTtl: VZ_SESSION_TTL_SECONDS,
+        });
+      }
+    }
+
+    // Seed one-time onboarding transit packet if not yet seeded
+    let seeded = false;
+    if (env.MAIL_TRANSIT_KV) {
+      const [seededMarker, existing] = await Promise.all([
+        env.MAIL_TRANSIT_KV.get(`meta:seeded:${targetUsername}`),
+        env.MAIL_TRANSIT_KV.list({ prefix: `q:${targetUsername}:`, limit: 1 }),
+      ]);
+      if (seededMarker !== '1') {
+        if (existing.keys.length === 0) {
+          const seedPacket = buildSeedPacket(targetUsername, primaryDomain);
+          await env.MAIL_TRANSIT_KV.put(
+            `q:${targetUsername}:${seedPacket.id}`,
+            JSON.stringify(seedPacket),
+            { expirationTtl: TRANSIT_TTL_SECONDS }
+          );
+          seeded = true;
+        }
+        await env.MAIL_TRANSIT_KV.put(`meta:seeded:${targetUsername}`, '1');
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      username: targetUsername,
+      vzMail,
+      vzMailActivated: true,
+      vzMailActivatedAt,
+      seeded,
     });
   }
 
@@ -4743,14 +5523,17 @@ async function handleApiRequest(
 
     let hasVerifiedAuth0Sso = false;
     let verifiedReclaimOwner: string | null = null;
+    let verifiedShortlinkOwnerSub: string | null = null;
+    let verifiedShortlinkOwnerEmail: string | null = null;
     const rawAuthHeader = (request.headers.get('Authorization') || '').trim();
     const hasBearerHeader = /^bearer\s+/i.test(rawAuthHeader);
+    const hasSessionCookie = Boolean(readSessionTokenFromCookieHeader(request.headers.get('Cookie')));
     const ecosystemAuthOptions = {
       allowEcosystemClientIds: true,
       allowOpaqueUserinfoFallback: true,
     };
 
-    if (requestedOwnerUser || hasBearerHeader) {
+    if (requestedOwnerUser || hasBearerHeader || hasSessionCookie) {
       const authCheck = await requireAuthenticatedUser(
         requestedOwnerUser || undefined,
         ecosystemAuthOptions
@@ -4759,7 +5542,12 @@ async function handleApiRequest(
         hasVerifiedAuth0Sso =
           authCheck.auth.mode === 'auth0_jwt' ||
           authCheck.auth.mode === 'auth0_userinfo' ||
+          authCheck.auth.mode === 'session_cookie' ||
           authCheck.auth.mode === 'relay_token';
+        if (authCheck.auth.user) {
+          verifiedShortlinkOwnerSub = authCheck.auth.user.sub;
+          verifiedShortlinkOwnerEmail = authCheck.auth.user.email || authCheck.auth.user.vzMail || null;
+        }
         // Automatically bind shortlink to the verified SSO user's links.vz.gay account
         // when created from sibling VZ apps (builder, desk, files, etc.) with a Bearer SSO token.
         if (!ownerUser && authCheck.auth.user?.canonicalUsername) {
@@ -4952,6 +5740,18 @@ async function handleApiRequest(
     };
 
     await saveShortlinkRecord(env, record);
+    if (
+      env.LINKS_DB &&
+      (verifiedShortlinkOwnerSub || verifiedShortlinkOwnerEmail) &&
+      (await ensureLinksD1Schema(env))
+    ) {
+      await env.LINKS_DB.prepare(
+        'UPDATE shortlinks SET owner_sub = COALESCE(?, owner_sub), owner_email = COALESCE(?, owner_email) WHERE slug = ?'
+      )
+        .bind(verifiedShortlinkOwnerSub, verifiedShortlinkOwnerEmail, record.slug)
+        .run()
+        .catch(() => {});
+    }
     if (reclaimedRetiredSlug) {
       await clearRetiredShortlinkSlug(env, finalSlug);
     }
@@ -5499,6 +6299,18 @@ async function handleApiRequest(
       return jsonResponse({ ok: false, error: parsed.error }, parsed.status);
     }
     const saved = await saveBioWorkspaceToStorage(env, username, parsed.data);
+    if (env.LINKS_DB && verifiedAuth?.user && (await ensureLinksD1Schema(env))) {
+      const ownerSub = verifiedAuth.user.sub;
+      const ownerEmail = verifiedAuth.user.email || verifiedAuth.user.vzMail || null;
+      await env.LINKS_DB.batch([
+        env.LINKS_DB.prepare(
+          'UPDATE bio_profiles SET owner_sub = COALESCE(?, owner_sub), owner_email = COALESCE(?, owner_email) WHERE username = ?'
+        ).bind(ownerSub, ownerEmail, username),
+        env.LINKS_DB.prepare(
+          'UPDATE bio_pages SET owner_sub = COALESCE(?, owner_sub), owner_email = COALESCE(?, owner_email) WHERE username = ?'
+        ).bind(ownerSub, ownerEmail, username),
+      ]).catch(() => {});
+    }
     return jsonResponse({
       ok: true,
       storageEngine: getLinksStorageEngine(env),
@@ -5939,6 +6751,18 @@ async function handleApiRequest(
     if (!added.ok) {
       return jsonResponse({ ok: false, error: added.error }, added.status);
     }
+    if (env.LINKS_DB && verifiedAuth?.user && (await ensureLinksD1Schema(env))) {
+      await env.LINKS_DB.prepare(
+        'UPDATE mail_blocklist SET owner_sub = COALESCE(?, owner_sub), owner_email = COALESCE(?, owner_email) WHERE id = ?'
+      )
+        .bind(
+          verifiedAuth.user.sub,
+          verifiedAuth.user.email || verifiedAuth.user.vzMail || null,
+          added.rule.id
+        )
+        .run()
+        .catch(() => {});
+    }
 
     logInfo('mail_block_rule_added', {
       ownerUser,
@@ -6210,6 +7034,16 @@ export default {
     const isHttps = url.protocol === 'https:';
 
     try {
+      // 0. Strictly read-only internal Service Binding RPC endpoints (`vzdashboard` -> `vzmail`)
+      if (url.pathname.startsWith('/internal/')) {
+        return await handleInternalRpcRequest(request, url, env);
+      }
+
+      // 0.5 Akun VZ OIDC Authorization Code + PKCE callback
+      if (url.pathname === '/auth/callback' && request.method === 'GET') {
+        return await handleOidcCallbackRequest(request, url, env);
+      }
+
       // 1. API endpoints (always JSON, never fall back to SPA index.html)
       if (url.pathname.startsWith('/api/')) {
         return await handleApiRequest(request, url, env, ctx);
@@ -6387,7 +7221,7 @@ export default {
         const secured = applyHtmlSecurityHeaders(assetResponse, {
           isBioSubdomain,
           isHttps,
-          auth0Domain: env.AUTH0_DOMAIN,
+          auth0Domain: getWorkerOidcDomain(env),
         });
 
         const contentType = secured.headers.get('Content-Type') || '';

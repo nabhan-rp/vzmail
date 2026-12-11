@@ -55,6 +55,8 @@ crons = ["0 */6 * * *"]
 APP_DOMAIN = "mail.vz.gay"
 LINKS_DOMAIN = "links.vz.gay"
 PRIMARY_MAIL_DOMAIN = "imy.li"
+VZ_OIDC_ISSUER = "https://accounts.vz.gay"
+VZ_OIDC_CLIENT_ID = "vzmail"
 AUTH0_DOMAIN = "accounts.vz.gay"
 ACCOUNT_DASHBOARD_URL = "https://myaccount.vz.gay"
 SPONSOR_DOMAIN = "jajanserver.com"
@@ -103,7 +105,17 @@ binding = "IMAGES"
 # [[send_email]]
 # name = "SEND_EMAIL"
 
-# 7. Outbound Provider Secrets (set via Workers Dashboard Settings -> Variables and Secrets, or CLI):
+# 8. Optional Zero-Latency Service Binding to VZ Accounts (`vzaccounts` — uncomment once `vzaccounts` Worker is deployed):
+#    Used for OIDC token/userinfo/JWKS exchange and Opt-In VZ Mail activation (`POST /internal/v1/mail/activate`).
+#    Falls back seamlessly to HTTPS `https://accounts.vz.gay` when commented out.
+# [[services]]
+# binding = "VZACCOUNTS"
+# service = "vzaccounts"
+#
+# 9. Required Internal RPC Secret (shared across vzaccounts, vzdashboard & vzmail):
+#      npx wrangler secret put INTERNAL_RPC_SECRET
+#
+# 10. Outbound Provider Secrets (set via Workers Dashboard Settings -> Variables and Secrets, or CLI):
 #    Option A — Hybrid cPanel/WHM Outbound Relay ($0, zero storage on karya.kreasi.org):
 #      npx wrangler secret put CPANEL_RELAY_URL
 #      npx wrangler secret put CPANEL_RELAY_SECRET

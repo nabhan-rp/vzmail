@@ -499,8 +499,8 @@ export function MailLinksTopBar({
 
                       <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
                         {lang === 'id'
-                          ? 'Sesi cookie mail.vz.gay & links.vz.gay terpisah (aplikasi Auth0 independen). Jika belum login di layanan tujuan, Anda akan diminta masuk terlebih dahulu.'
-                          : 'mail.vz.gay & links.vz.gay use separate Auth0 app sessions. If not signed in on the target service yet, you will be prompted to sign in.'}
+                          ? 'Terhubung dengan Akun VZ terpadu (accounts.vz.gay). Anda dapat berpindah antara VZ Mail dan VZ Links kapan saja.'
+                          : 'Connected via unified Akun VZ (accounts.vz.gay). Switch seamlessly between VZ Mail and VZ Links anytime.'}
                       </p>
                     </div>
 
@@ -516,25 +516,34 @@ export function MailLinksTopBar({
                         <div className="px-2.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0E1117] border border-slate-200 dark:border-[#232834] flex items-center justify-between gap-2">
                           <div className="min-w-0">
                             <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                              VZ Mail ({session.username}@{domain})
+                              VZ Mail ({session.vzMail || `${session.username}@${domain}`})
                             </div>
                             <div className="text-[10px] font-mono text-slate-500">
                               {session.mailActivated
                                 ? lang === 'id'
-                                  ? 'Aktif'
-                                  : 'Active'
-                                : lang === 'id'
-                                  ? 'Belum aktif'
-                                  : 'Not active'}
+                                  ? 'Kotak masuk aktif'
+                                  : 'Inbox active'
+                                : session.vzMailActivated
+                                  ? lang === 'id'
+                                    ? 'Aktif (disembunyikan)'
+                                    : 'Active (hidden)'
+                                  : lang === 'id'
+                                    ? 'Dicadangkan · Belum aktif'
+                                    : 'Reserved · Inactive'}
                             </div>
                           </div>
                           <button
                             type="button"
-                            onClick={
-                              session.mailActivated
-                                ? onDeactivateMail
-                                : onActivateMail
-                            }
+                            onClick={() => {
+                              setAccountDropdownOpen(false);
+                              if (session.mailActivated) {
+                                onDeactivateMail();
+                              } else if (session.vzMailActivated) {
+                                onActivateMail();
+                              } else {
+                                onSelectHost('mail.vz.gay');
+                              }
+                            }}
                             className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors shrink-0 cursor-pointer ${
                               session.mailActivated
                                 ? 'text-slate-700 dark:text-slate-300 bg-slate-200/70 dark:bg-[#1E2430] hover:bg-rose-100 hover:text-rose-700 dark:hover:bg-rose-950/50 dark:hover:text-rose-300'
@@ -619,7 +628,9 @@ export function MailLinksTopBar({
                         onClick={() => setAccountDropdownOpen(false)}
                         className="w-full px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1B202B] flex items-center justify-between transition-colors"
                       >
-                        <span className="font-mono">myaccount.vz.gay</span>
+                        <span>
+                          {lang === 'id' ? 'Kelola Akun VZ' : 'Manage VZ Account'}
+                        </span>
                         <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
                       </a>
 
@@ -724,11 +735,16 @@ export function MailLinksTopBar({
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
-                        onClick={
-                          session.mailActivated
-                            ? onDeactivateMail
-                            : onActivateMail
-                        }
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          if (session.mailActivated) {
+                            onDeactivateMail();
+                          } else if (session.vzMailActivated) {
+                            onActivateMail();
+                          } else {
+                            onSelectHost('mail.vz.gay');
+                          }
+                        }}
                         className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer ${
                           session.mailActivated
                             ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-500/50 text-blue-700 dark:text-blue-300'
@@ -962,9 +978,9 @@ export function MailLinksTopBar({
                   href="https://myaccount.vz.gay"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-mono hover:text-blue-600 dark:hover:text-blue-400"
+                  className="inline-flex items-center gap-1 hover:text-blue-600 dark:hover:text-blue-400"
                 >
-                  <span>myaccount.vz.gay</span>
+                  <span>{lang === 'id' ? 'Kelola Akun VZ' : 'Manage VZ Account'}</span>
                   <ExternalLink className="w-3 h-3" />
                 </a>
                 <a

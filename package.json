@@ -17,7 +17,6 @@
     "cf:deploy": "npm run build && npx wrangler deploy"
   },
   "dependencies": {
-    "@auth0/auth0-react": "^2.30.0",
     "@types/qrcode": "^1.5.6",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",

@@ -55,11 +55,11 @@ export function InAppSsoNotice({ lang, compact = false }: InAppSsoNoticeProps) {
           </span>{' '}
           {info.platform === 'ios'
             ? lang === 'id'
-              ? 'Login SSO Auth0 (Google/Passkey) dapat diblokir di WebView. Ketuk ikon Kompas / Menu (•••) lalu pilih "Buka di Safari" sebelum masuk.'
-              : 'Auth0 SSO login (Google/Passkey) may be blocked inside WebViews. Tap Compass / Menu (•••) and choose "Open in Safari" before signing in.'
+              ? 'Masuk Akun VZ (Passkey/Google) dapat diblokir di WebView. Ketuk ikon Kompas / Menu (•••) lalu pilih "Buka di Safari" sebelum masuk.'
+              : 'Akun VZ sign-in (Passkey/Google) may be blocked inside WebViews. Tap Compass / Menu (•••) and choose "Open in Safari" before signing in.'
             : lang === 'id'
-              ? 'Login SSO Auth0 dapat ditolak oleh WebView aplikasi. Gunakan tombol di bawah untuk membuka di Chrome / browser utama.'
-              : 'Auth0 SSO login may be rejected inside app WebViews. Use the button below to open in Chrome or your system browser.'}
+              ? 'Masuk Akun VZ dapat ditolak oleh WebView aplikasi. Gunakan tombol di bawah untuk membuka di Chrome / browser utama.'
+              : 'Akun VZ sign-in may be rejected inside app WebViews. Use the button below to open in Chrome or your system browser.'}
         </div>
       </div>
 

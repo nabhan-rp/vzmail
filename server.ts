@@ -67,9 +67,34 @@ import {
   buildLlmsTxt,
 } from './src/utils/seoConfig.ts';
 import {
+  constantTimeSecretMatch,
   isLocalDevHostname,
+  isSameOriginMutationRequest,
   isVerifiedAdminAuth,
+  normalizeOidcDomain,
+  sha256Hex,
+  type VerifiedAuth0Identity,
 } from './src/utils/auth0JwtVerify.ts';
+import {
+  VZ_DEFAULT_OIDC_CLIENT_ID,
+  VZ_DEFAULT_OIDC_SCOPE,
+  VZ_PKCE_TTL_SECONDS,
+  VZ_SESSION_TTL_SECONDS,
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  buildVzAuthorizeUrl,
+  buildVzLogoutUrl,
+  callVzAccountsActivateMail,
+  computePkceChallengeS256,
+  exchangeVzAuthorizationCode,
+  extractInternalRpcIdentity,
+  generateRandomBase64Url,
+  readSessionTokenFromCookieHeader,
+  sanitizeReturnToPath,
+  type EcosystemUserSummaryPayload,
+  type VzPkceTransaction,
+  type VzStoredSession,
+} from './src/utils/vzOidcSession.ts';
 import {
   buildVzEcosystemCorsHeaders,
   resolveTurnstileSecretKey,
@@ -160,6 +185,8 @@ const localBioAvatars: Map<
 const localRecycleBin: Map<string, RecycleBinRecord> = new Map();
 const localBioDeleteCooldowns: Map<string, { deletedAt: string; unlockAt: string }> = new Map();
 const localShortlinkOriginBurst: Map<string, { minute: number; count: number }> = new Map();
+const localOidcPkceStore: Map<string, { tx: VzPkceTransaction; expiresAtMs: number }> = new Map();
+const localOidcSessionStore: Map<string, VzStoredSession> = new Map();
 
 function recordLocalRetiredSlug(
   slug: string,
@@ -362,19 +389,67 @@ async function startServer() {
     return clean;
   };
 
+  const oidcDomain = normalizeOidcDomain(
+    process.env.VZ_OIDC_ISSUER ||
+      process.env.VITE_VZ_OIDC_ISSUER ||
+      process.env.AUTH0_DOMAIN ||
+      'accounts.vz.gay'
+  );
+  const oidcClientId =
+    (
+      process.env.VZ_OIDC_CLIENT_ID ||
+      process.env.VITE_VZ_OIDC_CLIENT_ID ||
+      VZ_DEFAULT_OIDC_CLIENT_ID
+    ).trim() || VZ_DEFAULT_OIDC_CLIENT_ID;
+
+  const getExpressOrigin = (req: express.Request): { origin: string; isHttps: boolean; host: string } => {
+    const proto = (req.header('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
+    const hostHeader = (req.header('x-forwarded-host') || req.get('host') || 'localhost:3000')
+      .split(',')[0]
+      .trim();
+    const hostOnly = hostHeader.split(':')[0].toLowerCase();
+    return {
+      origin: `${proto}://${hostHeader}`,
+      isHttps: proto === 'https',
+      host: hostOnly,
+    };
+  };
+
+  const loadLocalSessionRecord = async (
+    req: express.Request
+  ): Promise<{ sessionKey: string; session: VzStoredSession } | null> => {
+    const rawToken = readSessionTokenFromCookieHeader(req.header('cookie'));
+    if (!rawToken) return null;
+    const sessionKey = await sha256Hex(rawToken);
+    const stored = localOidcSessionStore.get(sessionKey);
+    if (!stored) return null;
+    if (new Date(stored.expiresAt).getTime() <= Date.now()) {
+      localOidcSessionStore.delete(sessionKey);
+      return null;
+    }
+    return { sessionKey, session: stored };
+  };
+
   const {
     apiGuardMiddleware,
     authenticateRequest,
     requireAuthenticatedUser,
     ecosystemClientIds,
   } = createExpressAuthMiddleware({
-      auth0Domain: process.env.AUTH0_DOMAIN || process.env.VITE_AUTH0_DOMAIN || 'accounts.vz.gay',
-      mailClientId: process.env.AUTH0_MAIL_CLIENT_ID || process.env.VITE_AUTH0_MAIL_CLIENT_ID,
-      linksClientId: process.env.AUTH0_LINKS_CLIENT_ID || process.env.VITE_AUTH0_LINKS_CLIENT_ID,
-      ecosystemClientIdsCsv: process.env.AUTH0_ECOSYSTEM_CLIENT_IDS,
-      relayAuthToken: process.env.RELAY_AUTH_TOKEN,
-      allowLocalDevAuthEnv: process.env.ALLOW_LOCAL_DEV_AUTH === 'true',
-    });
+    oidcIssuer: oidcDomain,
+    oidcClientId,
+    auth0Domain: oidcDomain,
+    mailClientId: process.env.AUTH0_MAIL_CLIENT_ID,
+    linksClientId: process.env.AUTH0_LINKS_CLIENT_ID,
+    ecosystemClientIdsCsv:
+      process.env.VZ_ECOSYSTEM_CLIENT_IDS || process.env.AUTH0_ECOSYSTEM_CLIENT_IDS,
+    relayAuthToken: process.env.RELAY_AUTH_TOKEN,
+    allowLocalDevAuthEnv: process.env.ALLOW_LOCAL_DEV_AUTH === 'true',
+    resolveSessionCookie: async (req): Promise<VerifiedAuth0Identity | null> => {
+      const rec = await loadLocalSessionRecord(req);
+      return rec ? rec.session.user : null;
+    },
+  });
 
   // Baseline security headers for local dev & Cloud Run preview
   app.use((_req, res, next) => {
@@ -411,8 +486,295 @@ async function startServer() {
     next();
   });
 
-  // Dedicated Express Auth0 RS256 JWT + Relay Token Verification Middleware
+  // Strictly read-only internal Service Binding RPC endpoints (Express parity for local testing)
+  const verifyInternalRpcSecret = async (
+    req: express.Request,
+    res: express.Response
+  ): Promise<boolean> => {
+    const expected = (process.env.INTERNAL_RPC_SECRET || '').trim();
+    const provided = (
+      req.header('x-vz-internal-secret') ||
+      req.header('x-vz-service-secret') ||
+      ''
+    ).trim();
+    if (!expected || !provided) {
+      res.status(401).json({ ok: false, error: 'Unauthorized internal RPC request.' });
+      return false;
+    }
+    const ok = await constantTimeSecretMatch(provided, expected);
+    if (!ok) {
+      res.status(401).json({ ok: false, error: 'Unauthorized internal RPC request.' });
+      return false;
+    }
+    return true;
+  };
+
+  app.get('/internal/v1/user-summary', async (req, res) => {
+    if (!(await verifyInternalRpcSecret(req, res))) return;
+    const identity = extractInternalRpcIdentity((name) => req.header(name));
+    const rawServiceId = String(req.query.serviceId || '').trim().toLowerCase();
+    const rawDomain = String(req.query.domain || '').trim().toLowerCase();
+    const isMail =
+      rawServiceId === 'mail' ||
+      rawServiceId === 'vzmail' ||
+      rawServiceId === 'vz-mail' ||
+      rawDomain.startsWith('mail.');
+
+    if (isMail) {
+      const handle = identity.primaryHandle;
+      const pendingCount = handle
+        ? Array.from(ephemeralQueue.values()).filter((p) => p.canonicalUser === handle).length
+        : 0;
+      const blockCount = handle ? (localMailBlocklists.get(handle) || []).length : 0;
+      const primaryAddress = identity.vzMail || (handle ? `${handle}@imy.li` : null);
+      const hasActivity = Boolean(
+        (handle && seededLocalUsers.has(handle)) || pendingCount > 0 || blockCount > 0
+      );
+      const payload: EcosystemUserSummaryPayload = {
+        ok: true,
+        serviceId: rawServiceId || 'mail',
+        hasActivity,
+        summaryId: primaryAddress
+          ? hasActivity
+            ? `Kotak masuk ${primaryAddress} aktif (${pendingCount} pesan menunggu sinkronisasi).`
+            : `Alamat ${primaryAddress} siap diaktifkan di mail.vz.gay.`
+          : 'VZ Mail siap digunakan.',
+        summaryEn: primaryAddress
+          ? hasActivity
+            ? `Inbox ${primaryAddress} active (${pendingCount} packets awaiting sync).`
+            : `Address ${primaryAddress} is ready to activate on mail.vz.gay.`
+          : 'VZ Mail is ready.',
+        highlights: [
+          ...(primaryAddress
+            ? [{ labelId: 'Alamat email', labelEn: 'Email address', value: primaryAddress }]
+            : []),
+          { labelId: 'Antrean transit', labelEn: 'Transit queue', value: String(pendingCount) },
+          { labelId: 'Aturan blokir', labelEn: 'Blocklist rules', value: String(blockCount) },
+        ],
+        lastActivityAt: null,
+      };
+      res.json(payload);
+      return;
+    }
+
+    const handleSet = new Set(identity.handles);
+    const matchingLinks = Array.from(localShortlinks.values()).filter(
+      (r) => r.ownerUser && handleSet.has(r.ownerUser)
+    );
+    const totalClicks = matchingLinks.reduce((acc, item) => acc + item.clicks, 0);
+    const bioWs = identity.primaryHandle ? localBioWorkspaces.get(identity.primaryHandle) : null;
+    const bioActive = Boolean(bioWs && bioWs.configured && !bioWs.isDeactivated);
+    const bioPageCount = bioWs ? bioWs.pages.length : 0;
+    const hasActivity = matchingLinks.length > 0 || bioActive || bioPageCount > 0;
+    const payload: EcosystemUserSummaryPayload = {
+      ok: true,
+      serviceId: rawServiceId || 'links',
+      hasActivity,
+      summaryId: hasActivity
+        ? `${matchingLinks.length} tautan singkat (${totalClicks} klik) & ${bioPageCount} halaman bio.`
+        : 'Belum ada tautan singkat atau halaman bio aktif.',
+      summaryEn: hasActivity
+        ? `${matchingLinks.length} shortlinks (${totalClicks} clicks) & ${bioPageCount} bio pages.`
+        : 'No active shortlinks or bio pages yet.',
+      highlights: [
+        { labelId: 'Tautan singkat', labelEn: 'Shortlinks', value: String(matchingLinks.length) },
+        { labelId: 'Total klik', labelEn: 'Total clicks', value: String(totalClicks) },
+      ],
+      lastActivityAt: bioWs?.updatedAt || matchingLinks[0]?.createdAt || null,
+    };
+    res.json(payload);
+  });
+
+  app.get('/internal/v1/mail/aliases-summary', async (req, res) => {
+    if (!(await verifyInternalRpcSecret(req, res))) return;
+    const identity = extractInternalRpcIdentity((name) => req.header(name));
+    const handle = identity.primaryHandle;
+    const primaryAddress = identity.vzMail || (handle ? `${handle}@imy.li` : null);
+    const blocklistRuleCount = handle ? (localMailBlocklists.get(handle) || []).length : 0;
+    const pendingTransitCount = handle
+      ? Array.from(ephemeralQueue.values()).filter((p) => p.canonicalUser === handle).length
+      : 0;
+    res.json({
+      ok: true,
+      canonicalUsername: handle,
+      primaryAddress,
+      primaryDomain: 'imy.li',
+      pairedBioDomain: handle ? `${handle}.imy.li` : null,
+      aliasRouting: {
+        dotInsensitive: true,
+        plusAddressing: true,
+        examples: handle
+          ? [
+              `${handle}+tag@imy.li`,
+              handle.length >= 3 ? `${handle.slice(0, 2)}.${handle.slice(2)}@imy.li` : null,
+            ].filter(Boolean)
+          : [],
+      },
+      blocklistRuleCount,
+      pendingTransitCount,
+      retentionPolicy: 'EPHEMERAL_POP_AND_PURGE',
+    });
+  });
+
+  // Akun VZ OIDC Authorization Code + PKCE callback
+  app.get('/auth/callback', async (req, res) => {
+    const { origin, isHttps, host } = getExpressOrigin(req);
+    const errParam = String(req.query.error || '').trim();
+    if (errParam) {
+      const desc = String(req.query.error_description || errParam).slice(0, 180);
+      res.redirect(302, `${origin}/?auth_error=${encodeURIComponent(desc)}`);
+      return;
+    }
+
+    const code = String(req.query.code || '').trim();
+    const state = String(req.query.state || '').trim();
+    if (!code || !state) {
+      res.redirect(
+        302,
+        `${origin}/?auth_error=${encodeURIComponent('Parameter sesi Akun VZ tidak lengkap.')}`
+      );
+      return;
+    }
+
+    const pkceKey = await sha256Hex(state);
+    const entry = localOidcPkceStore.get(pkceKey);
+    localOidcPkceStore.delete(pkceKey);
+    if (!entry || entry.expiresAtMs <= Date.now() || entry.tx.state !== state) {
+      res.redirect(
+        302,
+        `${origin}/?auth_error=${encodeURIComponent('Sesi login Akun VZ telah kedaluwarsa. Silakan coba masuk kembali.')}`
+      );
+      return;
+    }
+
+    const exchanged = await exchangeVzAuthorizationCode({
+      oidcDomain,
+      clientId: oidcClientId,
+      code,
+      redirectUri: entry.tx.redirectUri,
+      codeVerifier: entry.tx.codeVerifier,
+      allowedClientIds: [oidcClientId],
+    });
+    if (!exchanged.ok) {
+      res.redirect(302, `${origin}/?auth_error=${encodeURIComponent(exchanged.error)}`);
+      return;
+    }
+
+    const rawSessionToken = generateRandomBase64Url(32);
+    const sessionKey = await sha256Hex(rawSessionToken);
+    const now = new Date();
+    localOidcSessionStore.set(sessionKey, {
+      user: exchanged.user,
+      idToken: exchanged.idToken,
+      accessToken: exchanged.accessToken,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + VZ_SESSION_TTL_SECONDS * 1000).toISOString(),
+    });
+
+    res.setHeader(
+      'Set-Cookie',
+      buildSessionCookieHeader(rawSessionToken, {
+        isHttps,
+        isPreviewHost: isLocalDevHostname(host),
+        maxAgeSeconds: VZ_SESSION_TTL_SECONDS,
+      })
+    );
+    res.redirect(302, `${origin}${sanitizeReturnToPath(entry.tx.returnTo)}`);
+  });
+
+  // Dedicated Express Akun VZ OIDC JWT, Session Cookie & Relay Token Verification Middleware
   app.use('/api', apiGuardMiddleware);
+
+  // Public Akun VZ OIDC PKCE Session Endpoints
+  app.get('/api/auth/login-url', async (req, res) => {
+    const { origin } = getExpressOrigin(req);
+    const redirectUri = `${origin}/auth/callback`;
+    const returnTo = sanitizeReturnToPath(String(req.query.returnTo || '/'));
+    const screenHint =
+      String(req.query.screen_hint || '') === 'signup' ? ('signup' as const) : undefined;
+
+    const state = generateRandomBase64Url(24);
+    const codeVerifier = generateRandomBase64Url(48);
+    const codeChallenge = await computePkceChallengeS256(codeVerifier);
+    const pkceKey = await sha256Hex(state);
+
+    localOidcPkceStore.set(pkceKey, {
+      tx: {
+        state,
+        codeVerifier,
+        redirectUri,
+        returnTo,
+        createdAt: new Date().toISOString(),
+      },
+      expiresAtMs: Date.now() + VZ_PKCE_TTL_SECONDS * 1000,
+    });
+
+    const authorizeUrl = buildVzAuthorizeUrl({
+      oidcDomain,
+      clientId: oidcClientId,
+      redirectUri,
+      state,
+      codeChallenge,
+      scope: VZ_DEFAULT_OIDC_SCOPE,
+      screenHint,
+    });
+
+    res.json({ ok: true, authorizeUrl, redirectUri, clientId: oidcClientId });
+  });
+
+  app.get('/api/auth/me', async (req, res) => {
+    const rec = await loadLocalSessionRecord(req);
+    if (!rec) {
+      res.json({ ok: true, authenticated: false, user: null, bearerToken: null });
+      return;
+    }
+    const u = rec.session.user;
+    res.json({
+      ok: true,
+      authenticated: true,
+      user: {
+        sub: u.sub,
+        email: u.email,
+        username: u.canonicalUsername,
+        displayName: u.name || u.canonicalUsername,
+        vzMail: u.vzMail || `${u.canonicalUsername}@imy.li`,
+        vzMailActivated: Boolean(u.vzMailActivated),
+        oneTimeUsernameEligible: Boolean(u.oneTimeUsernameEligible),
+        legacyAuth0Sub: u.legacyAuth0Sub || null,
+        birthdate: u.birthdate || null,
+        gender: u.gender || null,
+      },
+      bearerToken: rec.session.idToken || rec.session.accessToken || null,
+    });
+  });
+
+  app.post('/api/auth/logout', async (req, res) => {
+    const { origin, isHttps, host } = getExpressOrigin(req);
+    if (
+      !isSameOriginMutationRequest(
+        req.method,
+        origin,
+        req.header('origin'),
+        req.header('referer')
+      )
+    ) {
+      res.status(403).json({ ok: false, error: 'Permintaan lintas asal ditolak.' });
+      return;
+    }
+    const rec = await loadLocalSessionRecord(req);
+    if (rec) {
+      localOidcSessionStore.delete(rec.sessionKey);
+    }
+    res.setHeader(
+      'Set-Cookie',
+      buildClearSessionCookieHeader({
+        isHttps,
+        isPreviewHost: isLocalDevHostname(host),
+      })
+    );
+    res.json({ ok: true, logoutUrl: buildVzLogoutUrl(oidcDomain, origin) });
+  });
 
   // 0. GET /api/health
   app.get('/api/health', (_req, res) => {
@@ -432,6 +794,8 @@ async function startServer() {
       ok: true,
       service: 'vzmail-local-dev',
       primaryDomain: 'imy.li',
+      oidcIssuer: `https://${oidcDomain}`,
+      oidcClientId,
       retentionPolicy: 'EPHEMERAL_POP_AND_PURGE',
       outboundProviderMode: (process.env.OUTBOUND_PROVIDER || 'auto').toLowerCase(),
       activeOutboundProvider,
@@ -443,6 +807,8 @@ async function startServer() {
       linksStorageEngine: 'local-dev-memory',
       mediaStorageEngine: 'local-dev-memory',
       bindings: {
+        vzAccountsBinding: false,
+        internalRpcSecretConfigured: Boolean((process.env.INTERNAL_RPC_SECRET || '').trim()),
         mailTransitKv: true,
         linksKv: true,
         linksDb: false,
@@ -1202,6 +1568,76 @@ async function startServer() {
     res.json({ ok: true, kvBound: true, username: user, seeded, alreadySeeded });
   });
 
+  // 5.1 POST /api/mail/activate-opt-in — Explicit user consent gate to activate reserved @imy.li mailbox
+  app.post('/api/mail/activate-opt-in', async (req, res) => {
+    if (req.body?.acceptTerms !== true) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'Anda harus menyetujui Syarat & Ketentuan serta Kebijakan Privasi sebelum mengaktifkan VZ Mail.',
+      });
+      return;
+    }
+
+    const verifiedAuth = await requireAuthenticatedUser(req, res);
+    if (!verifiedAuth) return;
+
+    const activeUser = verifiedAuth.user;
+    const targetUsername = sanitizeHandle(
+      activeUser?.canonicalUsername || String(req.body?.username || 'fadhil')
+    );
+    const reservedCheck = checkReservedUsername(targetUsername);
+    if (reservedCheck.isReserved) {
+      res.status(403).json({
+        ok: false,
+        error: `Nama pengguna "${targetUsername}" dicadangkan oleh sistem dan tidak dapat diaktifkan sebagai alamat VZ Mail.`,
+      });
+      return;
+    }
+
+    let vzMail = activeUser?.vzMail || `${targetUsername}@imy.li`;
+    let vzMailActivatedAt = new Date().toISOString();
+
+    if (activeUser && activeUser.sub && (process.env.INTERNAL_RPC_SECRET || '').trim()) {
+      const activation = await callVzAccountsActivateMail({
+        oidcDomain,
+        internalRpcSecret: process.env.INTERNAL_RPC_SECRET,
+        userId: activeUser.sub,
+        acceptTerms: true,
+      });
+      if (!activation.ok) {
+        res.status(activation.status).json({ ok: false, error: activation.error });
+        return;
+      }
+      vzMail = activation.vzMail || vzMail;
+      vzMailActivatedAt = activation.vzMailActivatedAt || vzMailActivatedAt;
+    }
+
+    const sessionRec = await loadLocalSessionRecord(req);
+    if (sessionRec) {
+      localOidcSessionStore.set(sessionRec.sessionKey, {
+        ...sessionRec.session,
+        user: {
+          ...sessionRec.session.user,
+          vzMail,
+          vzMailActivated: true,
+          oneTimeUsernameEligible: false,
+        },
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    const { seeded } = seedInitialEphemeralPacketForUser(targetUsername);
+    res.json({
+      ok: true,
+      username: targetUsername,
+      vzMail,
+      vzMailActivated: true,
+      vzMailActivatedAt,
+      seeded,
+    });
+  });
+
   // 6. Standalone Shortlinks & Multi-Page Bio APIs (parity with Cloudflare Worker)
   app.get('/api/links/shortlinks', async (req, res) => {
     const ownerParam = String(req.query.owner || '').trim();
@@ -1244,6 +1680,7 @@ async function startServer() {
     let verifiedReclaimOwner: string | null = null;
     const rawAuthHeader = (req.header('authorization') || '').trim();
     const hasBearerHeader = /^bearer\s+/i.test(rawAuthHeader);
+    const hasSessionCookie = Boolean(readSessionTokenFromCookieHeader(req.header('cookie')));
     const ecosystemAuthOptions = {
       allowEcosystemClientIds: true,
       allowOpaqueUserinfoFallback: true,
@@ -1260,6 +1697,7 @@ async function startServer() {
       hasVerifiedAuth0Sso =
         verifiedAuth.mode === 'auth0_jwt' ||
         verifiedAuth.mode === 'auth0_userinfo' ||
+        verifiedAuth.mode === 'session_cookie' ||
         verifiedAuth.mode === 'relay_token';
       if (!ownerUser && verifiedAuth.user?.canonicalUsername) {
         ownerUser = verifiedAuth.user.canonicalUsername;
@@ -1267,12 +1705,13 @@ async function startServer() {
       if (hasVerifiedAuth0Sso || verifiedAuth.mode === 'local_dev_fallback') {
         verifiedReclaimOwner = verifiedAuth.user?.canonicalUsername || ownerUser;
       }
-    } else if (hasBearerHeader) {
+    } else if (hasBearerHeader || hasSessionCookie) {
       const authResult = await authenticateRequest(req, ecosystemAuthOptions);
       if (authResult.ok) {
         hasVerifiedAuth0Sso =
           authResult.mode === 'auth0_jwt' ||
           authResult.mode === 'auth0_userinfo' ||
+          authResult.mode === 'session_cookie' ||
           authResult.mode === 'relay_token';
         if (!ownerUser && authResult.user?.canonicalUsername) {
           ownerUser = authResult.user.canonicalUsername;

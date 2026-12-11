@@ -1,8 +1,21 @@
 # Changelog (Pengembangan Prarilis)
 
-Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.7-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
+Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.8-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
 
 Format ini mengikuti prinsip [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/spec/v2.0.0.html) prarilis. Versi web publik tersedia di [`/changelog`](https://mail.vz.gay/changelog) dan [`https://links.vz.gay/changelog`](https://links.vz.gay/changelog).
+
+---
+
+## VZ Mail & VZ Links — `v0.9.8-dev` (2026-12-09)
+
+**Tahap:** Pengembangan (`dev`)  
+**Domain:** `mail.vz.gay` · `links.vz.gay` · `imy.li` · `*.imy.li`  
+**Tonggak:** Migrasi Identitas Terpadu Akun VZ (`accounts.vz.gay`), Opt-In Eksplisit `@imy.li` & Endpoint Internal Read-Only `myaccount.vz.gay`
+
+### Added & Changed
+- **Autentikasi Akun VZ OIDC PKCE (S256) & Verifikasi JWT ES256:** Menghapus ketergantungan `@auth0/auth0-react` dan menggantinya dengan alur server-assisted PKCE (`GET /api/auth/login-url`, `GET /auth/callback`, `GET /api/auth/me`, `POST /api/auth/logout`) menggunakan cookie sesi `HttpOnly`, verifikasi JWKS `ES256` (ECDSA P-256) + fallback `RS256`, serta pemeriksaan CSRF same-origin.
+- **Gerbang Persetujuan Opt-In Eksplisit VZ Mail (`POST /api/mail/activate-opt-in`):** Membedakan status alamat `@imy.li` dicadangkan (*belum aktif*) vs kotak masuk aktif, menampilkan pengingat hak 1× ganti nama pengguna menuju `https://myaccount.vz.gay/?section=personal`, mewajibkan centang persetujuan syarat/privasi secara eksplisit (tidak tercentang otomatis), dan menyinkronkan aktivasi ke `vzaccounts`.
+- **Endpoint Internal Read-Only untuk `myaccount.vz.gay` & Dual-Identity Lookup:** Menambahkan `GET /internal/v1/user-summary` dan `GET /internal/v1/mail/aliases-summary` berpelindung `X-VZ-Internal-Secret` (constant-time) dengan query D1 strictly read-only yang mencocokkan `owner_sub`, `legacy_auth0_sub`, `owner_email`, maupun handle kanonik agar data pengguna lama tetap terbaca utuh.
 
 ---
 

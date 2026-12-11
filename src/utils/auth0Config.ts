@@ -4,19 +4,24 @@ export interface Auth0ResolvedConfig {
   service: Auth0ServiceId;
   appName: string;
   serviceDomain: string;
+  issuer: string;
   domain: string;
   clientId: string;
+  scope: string;
   redirectUri: string;
   logoutReturnTo: string;
+  accountPortalUrl: string;
   isPreviewHost: boolean;
   isImyExternalHost: boolean;
   isStandaloneBioHost: boolean;
 }
 
-const DEFAULT_AUTH0_DOMAIN = 'accounts.vz.gay';
-const DEFAULT_MAIL_CLIENT_ID = 'sn75KSPt8iU8RlhI5lCC6MY53yt85jy3';
-const DEFAULT_LINKS_CLIENT_ID = 'BVT8uaChXUDLjuCDhtfPYXeSSWn6yuGa';
+const DEFAULT_VZ_OIDC_ISSUER = 'https://accounts.vz.gay';
+const DEFAULT_VZ_OIDC_CLIENT_ID = 'vzmail';
+const DEFAULT_VZ_OIDC_SCOPE = 'openid profile email vz.mail';
 export const LINKS_CANONICAL_ORIGIN = 'https://links.vz.gay';
+export const MAIL_CANONICAL_ORIGIN = 'https://mail.vz.gay';
+export const ACCOUNT_PORTAL_URL = 'https://myaccount.vz.gay';
 
 export function isStandaloneBioSubdomainHost(): boolean {
   if (typeof window === 'undefined') return false;
@@ -82,36 +87,36 @@ export function resolveAuth0Config(): Auth0ResolvedConfig {
   const isPreviewHost = isPreviewOrIframeHost();
   const imyExternal = isImyExternalHost();
   const standaloneBio = isStandaloneBioSubdomainHost();
-  const domain =
-    import.meta.env.VITE_AUTH0_DOMAIN || DEFAULT_AUTH0_DOMAIN;
 
-  const mailClientId =
-    import.meta.env.VITE_AUTH0_MAIL_CLIENT_ID ||
-    import.meta.env.VITE_AUTH0_CLIENT_ID ||
-    DEFAULT_MAIL_CLIENT_ID;
+  const rawIssuer =
+    (import.meta.env.VITE_VZ_OIDC_ISSUER as string | undefined) ||
+    (import.meta.env.VITE_AUTH0_DOMAIN
+      ? `https://${String(import.meta.env.VITE_AUTH0_DOMAIN).replace(/^https?:\/\//i, '')}`
+      : DEFAULT_VZ_OIDC_ISSUER);
+  const issuer = rawIssuer.replace(/\/+$/, '');
+  const domain = issuer.replace(/^https?:\/\//i, '');
 
-  const linksClientId =
-    import.meta.env.VITE_AUTH0_LINKS_CLIENT_ID || DEFAULT_LINKS_CLIENT_ID;
+  const clientId =
+    (import.meta.env.VITE_VZ_OIDC_CLIENT_ID as string | undefined)?.trim() ||
+    DEFAULT_VZ_OIDC_CLIENT_ID;
 
-  const clientId = service === 'links' ? linksClientId : mailClientId;
+  const accountPortalUrl =
+    (import.meta.env.VITE_ACCOUNT_PORTAL_URL as string | undefined)?.trim() ||
+    ACCOUNT_PORTAL_URL;
+
   const appName = service === 'links' ? 'VZ Links' : 'VZ Mail';
   const serviceDomain = service === 'links' ? 'links.vz.gay' : 'mail.vz.gay';
 
-  let redirectUri = '';
+  let redirectUri = `${service === 'links' ? LINKS_CANONICAL_ORIGIN : MAIL_CANONICAL_ORIGIN}/auth/callback`;
+  let logoutReturnTo = service === 'links' ? LINKS_CANONICAL_ORIGIN : MAIL_CANONICAL_ORIGIN;
+
   if (typeof window !== 'undefined') {
-    const host = window.location.hostname.toLowerCase();
-    const isDedicatedLinksHost =
-      host === 'links.vz.gay' || host.startsWith('links.');
-    // On *.imy.li & imy.li, never use current origin as Auth0 callback URI — always point to links.vz.gay.
-    // On dedicated production domains (mail.vz.gay / links.vz.gay), origin uniquely identifies the service.
-    // On shared dev hosts (localhost / *.workers.dev), keep /links on the callback URI so VZ Links resolves its own clientId.
     if (imyExternal) {
-      redirectUri = LINKS_CANONICAL_ORIGIN;
+      redirectUri = `${LINKS_CANONICAL_ORIGIN}/auth/callback`;
+      logoutReturnTo = LINKS_CANONICAL_ORIGIN;
     } else {
-      redirectUri =
-        service === 'links' && !isDedicatedLinksHost
-          ? `${window.location.origin}/links`
-          : window.location.origin;
+      redirectUri = `${window.location.origin}/auth/callback`;
+      logoutReturnTo = window.location.origin;
     }
   }
 
@@ -119,12 +124,17 @@ export function resolveAuth0Config(): Auth0ResolvedConfig {
     service,
     appName,
     serviceDomain,
+    issuer,
     domain,
     clientId,
+    scope: DEFAULT_VZ_OIDC_SCOPE,
     redirectUri,
-    logoutReturnTo: redirectUri,
+    logoutReturnTo,
+    accountPortalUrl,
     isPreviewHost,
     isImyExternalHost: imyExternal,
     isStandaloneBioHost: standaloneBio,
   };
 }
+
+export const resolveVzOidcConfig = resolveAuth0Config;

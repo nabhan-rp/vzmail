@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   ExternalLink,
   HardDrive,
+  Info,
+  Loader2,
   Lock,
   Mail,
   ShieldAlert,
@@ -22,7 +24,9 @@ import type { ActiveHostView } from './MailLinksTopBar';
 interface MailLandingGateProps {
   lang: Language;
   session: SsoSession;
-  onActivateMail: () => void;
+  isActivatingMail?: boolean;
+  mailActivationError?: string | null;
+  onActivateMail: (acceptTerms: boolean) => void | Promise<unknown>;
   onLoginWithAuth0: () => void;
   onSelectHost: (host: ActiveHostView) => void;
 }
@@ -30,15 +34,19 @@ interface MailLandingGateProps {
 export function MailLandingGate({
   lang,
   session,
+  isActivatingMail = false,
+  mailActivationError = null,
   onActivateMail,
   onLoginWithAuth0,
   onSelectHost,
 }: MailLandingGateProps) {
   const user = session.isAuthenticated ? session.username : 'fadhil';
   const domain = session.primaryDomain || 'imy.li';
+  const reservedAddress = session.vzMail || `${user}@${domain}`;
   const [testInput, setTestInput] = useState(
     `${user.slice(0, 2)}.${user.slice(2) || 'id'}+github@${domain}`
   );
+  // Explicit opt-in requirement: always start unchecked by default (never auto-checked from localStorage)
   const [legalAccepted, setLegalAccepted] = useState(false);
 
   const reservedCheck = session.isAuthenticated
@@ -50,49 +58,22 @@ export function MailLandingGate({
   }, [user, domain]);
 
   useEffect(() => {
-    if (!session.isAuthenticated || !session.username) {
-      setLegalAccepted(false);
-      return;
-    }
-    try {
-      const saved = window.localStorage.getItem(
-        `vz_legal_consent_mail_v1:${session.username}`
-      );
-      setLegalAccepted(saved === 'accepted');
-    } catch {
-      setLegalAccepted(false);
-    }
+    setLegalAccepted(false);
   }, [session.isAuthenticated, session.username]);
 
-  const handleToggleConsent = (checked: boolean) => {
-    setLegalAccepted(checked);
-    if (session.isAuthenticated && session.username) {
-      try {
-        if (checked) {
-          window.localStorage.setItem(
-            `vz_legal_consent_mail_v1:${session.username}`,
-            'accepted'
-          );
-        } else {
-          window.localStorage.removeItem(
-            `vz_legal_consent_mail_v1:${session.username}`
-          );
-        }
-      } catch {
-        // Ignore storage errors
-      }
-    }
-  };
-
+  const needsExplicitOptIn = session.isAuthenticated && !session.vzMailActivated;
   const canActivate =
-    session.isAuthenticated && !reservedCheck.isReserved && legalAccepted;
+    session.isAuthenticated &&
+    !reservedCheck.isReserved &&
+    !isActivatingMail &&
+    (session.vzMailActivated || legalAccepted);
 
   const resolved = resolveCanonicalEmail(testInput, [domain, 'vz.gay']);
   const aliasExamples = generateAliasExamples(user, domain);
 
   return (
     <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-12">
-      {/* Hero Split: Mail Opt-In & SSO Gate */}
+      {/* Hero Split: Mail Opt-In & Akun VZ Gate */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
         <div className="lg:col-span-7 flex flex-col justify-between bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-6 sm:p-8">
           <div className="space-y-4">
@@ -101,7 +82,9 @@ export function MailLandingGate({
               <span aria-hidden="true"> · </span>
               <span>@{domain} Primary Identity</span>
               <span aria-hidden="true"> · </span>
-              <span>Zero Server Retention</span>
+              <span>
+                {lang === 'id' ? 'Simpan Lokal Perangkat' : 'Zero Server Retention'}
+              </span>
             </div>
 
             <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white font-display text-balance">
@@ -112,28 +95,30 @@ export function MailLandingGate({
 
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-[65ch]">
               {lang === 'id'
-                ? `VZ Mail memadukan Cloudflare Email Routing & Email Sending tanpa VPS. Seperti WhatsApp, riwayat surat elektronik disimpan murni di IndexedDB perangkat lokal Anda—antrean transit di edge server langsung dihapus (Pop-and-Purge) begitu perangkat menarik pesan.`
-                : `VZ Mail combines Cloudflare Email Routing and Email Sending with zero VPS dependency. Like WhatsApp, your message history lives exclusively in your device's local IndexedDB—the edge transit buffer is immediately purged once pulled.`}
+                ? `VZ Mail menjaga privasi surat elektronik Anda tanpa arsip permanen di server. Seperti aplikasi pesan instan, riwayat kotak masuk tersimpan langsung di perangkat Anda—antrean sementara otomatis dihapus begitu pesan berhasil ditarik.`
+                : `VZ Mail keeps your email private without permanent cloud mailbox retention. Like modern messaging apps, your inbox history lives directly on your device—temporary transit copies are purged immediately once synced.`}
             </p>
           </div>
 
-          {/* SSO Opt-In Decision Box (Microsoft Live / Outlook Concept) */}
+          {/* Akun VZ Explicit Opt-In Consent Gate */}
           <div className="mt-8 pt-6 border-t border-slate-200 dark:border-[#232732] space-y-4">
             {session.isAuthenticated ? (
               <>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
                   <div>
                     <span className="font-semibold text-slate-900 dark:text-white">
-                      {lang === 'id'
-                        ? `Terautentikasi SSO Universal (accounts.vz.gay):`
-                        : `Universal SSO Active (accounts.vz.gay):`}
+                      {lang === 'id' ? 'Akun VZ aktif:' : 'Signed in to Akun VZ:'}
                     </span>{' '}
-                    <span className="font-mono">{session.username}</span>
+                    <span className="font-mono">@{session.username}</span>
                   </div>
-                  <span>
-                    {lang === 'id'
-                      ? 'Status Kotak Surat: Belum Diaktifkan (Opt-In)'
-                      : 'Mailbox Status: Not Provisioned Yet (Opt-In)'}
+                  <span className="font-mono">
+                    {session.vzMailActivated
+                      ? lang === 'id'
+                        ? `Kotak Masuk Aktif: ${reservedAddress}`
+                        : `Active Mailbox: ${reservedAddress}`
+                      : lang === 'id'
+                        ? `Dicadangkan (Belum Aktif): ${reservedAddress}`
+                        : `Reserved (Not Active Yet): ${reservedAddress}`}
                   </span>
                 </div>
 
@@ -143,90 +128,171 @@ export function MailLandingGate({
                       <ShieldAlert className="w-4 h-4 shrink-0" />
                       <span>
                         {lang === 'id'
-                          ? `Username sistem "${session.username}" dilindungi (Reserved)`
+                          ? `Nama pengguna sistem "${session.username}" dilindungi`
                           : `System username "${session.username}" is reserved`}
                       </span>
                     </div>
                     <p className="leading-relaxed">
                       {lang === 'id'
-                        ? `Alamat ${session.username}@${domain} dicadangkan khusus untuk operasional resmi sistem (seperti admin, webmaster, noreply, cs, support). Ganti username akun SSO Anda di myaccount.vz.gay untuk mengaktifkan kotak surat pribadi.`
-                        : `Address ${session.username}@${domain} is reserved for official system operations (e.g., admin, webmaster, noreply, support). Update your SSO username on myaccount.vz.gay to activate a personal mailbox.`}
+                        ? `Alamat ${session.username}@${domain} dicadangkan khusus untuk operasional resmi sistem (seperti admin, webmaster, noreply, cs, support). Perbarui nama pengguna Anda di myaccount.vz.gay untuk mengaktifkan kotak surat pribadi.`
+                        : `Address ${session.username}@${domain} is reserved for official system operations (e.g., admin, webmaster, noreply, support). Update your username on myaccount.vz.gay to activate a personal mailbox.`}
                     </p>
                   </div>
                 ) : (
                   <>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {lang === 'id'
-                        ? `Satu akun SSO digunakan untuk seluruh layanan ekosistem vz.gay. Anda bebas memilih apakah ingin membuat kotak surat ${user}@${domain} sekarang atau tidak (serupa akun Microsoft Live yang dapat dipakai tanpa membuat Outlook/Hotmail).`
-                        : `One SSO account works across all vz.gay services. Choosing to create a ${user}@${domain} mailbox is completely optional (just like registering a Microsoft account without creating an Outlook inbox).`}
-                    </p>
+                    {/* Reserved Address Summary Card */}
+                    <div className="p-3.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {lang === 'id'
+                            ? 'Alamat Email Dicadangkan untuk Akun Anda'
+                            : 'Reserved Email Address for Your Account'}
+                        </span>
+                        <span className="font-mono text-amber-600 dark:text-amber-400">
+                          {session.vzMailActivated
+                            ? lang === 'id'
+                              ? 'Sudah Diaktifkan'
+                              : 'Activated'
+                            : lang === 'id'
+                              ? 'Dicadangkan · Belum Aktif'
+                              : 'Reserved · Inactive'}
+                        </span>
+                      </div>
+                      <div className="font-mono text-sm font-semibold text-blue-600 dark:text-blue-400 break-all">
+                        {reservedAddress}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                        {lang === 'id'
+                          ? `Alamat ${reservedAddress} dicadangkan khusus agar tidak dapat dipakai orang lain, tetapi kotak masuk tidak aktif sampai Anda menyetujui ketentuan di bawah dan menekan tombol aktivasi.`
+                          : `Address ${reservedAddress} is reserved exclusively for your account so no one else can claim it, and your inbox stays inactive until you explicitly agree and activate below.`}
+                      </p>
+                    </div>
 
-                    <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={legalAccepted}
-                        onChange={(e) => handleToggleConsent(e.target.checked)}
-                        className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
-                      />
-                      <span className="leading-relaxed">
-                        {lang === 'id' ? (
-                          <>
-                            Saya menyetujui{' '}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                onSelectHost('terms');
-                              }}
-                              className="font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    {/* Subtle 1x Username Change Reminder when eligible */}
+                    {needsExplicitOptIn && session.oneTimeUsernameEligible && (
+                      <div className="p-3.5 rounded-lg bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200/90 dark:border-amber-900/60 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5">
+                        <Info className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                        <div className="space-y-1 leading-relaxed">
+                          <div className="font-semibold">
+                            {lang === 'id'
+                              ? 'Ingin mengganti nama pengguna sebelum mengaktifkan @imy.li?'
+                              : 'Want to change your username before activating @imy.li?'}
+                          </div>
+                          <p className="text-amber-900/90 dark:text-amber-200/90">
+                            {lang === 'id'
+                              ? 'Akun VZ Anda masih memiliki hak 1× ganti nama pengguna. Setelah VZ Mail diaktifkan, alamat email terikat pada nama pengguna saat ini.'
+                              : 'Your Akun VZ still has its 1× username change available. Once VZ Mail is activated, your email address is bound to your current username.'}{' '}
+                            <a
+                              href="https://myaccount.vz.gay/?section=personal"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-semibold underline hover:text-amber-700 dark:hover:text-amber-300 inline-flex items-center gap-1"
                             >
-                              Syarat &amp; Ketentuan
-                            </button>{' '}
-                            dan{' '}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                onSelectHost('privacy');
-                              }}
-                              className="font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                            >
-                              Kebijakan Privasi
-                            </button>{' '}
-                            VZ Mail &amp; VZ Links, termasuk kepatuhan kebijakan TLD{' '}
-                            <span className="font-mono">.gay</span> (anti-kebencian) &amp; ccTLD{' '}
-                            <span className="font-mono">.li</span> (anti-spam/phishing).
-                          </>
-                        ) : (
-                          <>
-                            I agree to the VZ Mail &amp; VZ Links{' '}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                onSelectHost('terms');
-                              }}
-                              className="font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                            >
-                              Terms of Service
-                            </button>{' '}
-                            and{' '}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                onSelectHost('privacy');
-                              }}
-                              className="font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                            >
-                              Privacy Policy
-                            </button>
-                            , including <span className="font-mono">.gay</span> Rights Protections
-                            Policy and SWITCH <span className="font-mono">.li</span> anti-abuse rules.
-                          </>
-                        )}
-                      </span>
-                    </label>
+                              <span>
+                                {lang === 'id'
+                                  ? 'Ubah nama pengguna di myaccount.vz.gay'
+                                  : 'Change username on myaccount.vz.gay'}
+                              </span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Explicit Unchecked-by-Default Consent Checkbox */}
+                    {needsExplicitOptIn && (
+                      <label className="flex items-start gap-2.5 p-3.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={legalAccepted}
+                          onChange={(e) => setLegalAccepted(e.target.checked)}
+                          className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
+                        />
+                        <span className="leading-relaxed">
+                          {lang === 'id' ? (
+                            <>
+                              Saya menyetujui{' '}
+                              <a
+                                href="https://vz.gay/legal/terms"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                              >
+                                Syarat &amp; Ketentuan
+                              </a>{' '}
+                              dan{' '}
+                              <a
+                                href="https://vz.gay/legal/privacy"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                              >
+                                Kebijakan Privasi
+                              </a>{' '}
+                              VZ Mail (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  onSelectHost('terms');
+                                }}
+                                className="underline hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
+                              >
+                                baca ringkasan lokal
+                              </button>
+                              ), termasuk kepatuhan domain{' '}
+                              <span className="font-mono">.gay</span> (anti-kebencian) &amp;{' '}
+                              <span className="font-mono">.li</span> (anti-spam/phishing).
+                            </>
+                          ) : (
+                            <>
+                              I agree to the VZ Mail{' '}
+                              <a
+                                href="https://vz.gay/legal/terms"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                              >
+                                Terms of Service
+                              </a>{' '}
+                              and{' '}
+                              <a
+                                href="https://vz.gay/legal/privacy"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                              >
+                                Privacy Policy
+                              </a>{' '}
+                              (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  onSelectHost('terms');
+                                }}
+                                className="underline hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
+                              >
+                                local summary
+                              </button>
+                              ), including <span className="font-mono">.gay</span> Rights
+                              Protections Policy and <span className="font-mono">.li</span>{' '}
+                              anti-abuse rules.
+                            </>
+                          )}
+                        </span>
+                      </label>
+                    )}
+
+                    {mailActivationError && (
+                      <div
+                        role="alert"
+                        className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900/60 text-xs text-rose-700 dark:text-rose-300"
+                      >
+                        {mailActivationError}
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -234,16 +300,28 @@ export function MailLandingGate({
                   <button
                     type="button"
                     disabled={!canActivate}
-                    onClick={onActivateMail}
+                    onClick={() => void onActivateMail(legalAccepted || session.vzMailActivated)}
                     className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Mail className="w-4 h-4 shrink-0" />
+                    {isActivatingMail ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <Mail className="w-4 h-4 shrink-0" />
+                    )}
                     <span className="truncate">
-                      {lang === 'id'
-                        ? `Aktifkan Kotak Surat ${user}@${domain}`
-                        : `Activate ${user}@${domain} Mailbox`}
+                      {isActivatingMail
+                        ? lang === 'id'
+                          ? 'Mengaktifkan VZ Mail...'
+                          : 'Activating VZ Mail...'
+                        : session.vzMailActivated
+                          ? lang === 'id'
+                            ? `Buka Kotak Masuk ${reservedAddress}`
+                            : `Open ${reservedAddress} Inbox`
+                          : lang === 'id'
+                            ? `Aktifkan VZ Mail (${reservedAddress})`
+                            : `Activate VZ Mail (${reservedAddress})`}
                     </span>
-                    <ArrowRight className="w-4 h-4 shrink-0" />
+                    {!isActivatingMail && <ArrowRight className="w-4 h-4 shrink-0" />}
                   </button>
 
                   <button
@@ -264,7 +342,7 @@ export function MailLandingGate({
                     rel="noopener noreferrer"
                     className="min-h-[44px] inline-flex items-center justify-center sm:justify-start gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
                   >
-                    <span>myaccount.vz.gay</span>
+                    <span>{lang === 'id' ? 'Kelola Akun VZ' : 'Manage VZ Account'}</span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 </div>
@@ -273,8 +351,8 @@ export function MailLandingGate({
               <div className="space-y-3">
                 <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
                   {lang === 'id'
-                    ? 'Masuk langsung dengan akun SSO Universal accounts.vz.gay. Setelah masuk, Anda dapat memilih untuk mengaktifkan email atau tidak.'
-                    : 'Sign in directly with your universal accounts.vz.gay SSO account. Once signed in, you can choose whether or not to activate an email mailbox.'}
+                    ? 'Masuk dengan Akun VZ (accounts.vz.gay). Alamat @imy.li Anda otomatis dicadangkan dan hanya aktif jika Anda menyetujuinya.'
+                    : 'Sign in with your Akun VZ (accounts.vz.gay). Your @imy.li address is reserved automatically and only activates when you opt in.'}
                 </p>
                 <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3">
                   <button
@@ -284,8 +362,8 @@ export function MailLandingGate({
                   >
                     <span>
                       {lang === 'id'
-                        ? 'Masuk dengan SSO'
-                        : 'Sign In with SSO'}
+                        ? 'Masuk dengan Akun VZ'
+                        : 'Sign In with Akun VZ'}
                     </span>
                     <ArrowRight className="w-4 h-4 shrink-0" />
                   </button>
@@ -324,8 +402,8 @@ export function MailLandingGate({
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               {lang === 'id'
-                ? `Fasilitas gratis untuk setiap akun SSO: 1 mailbox utama (${user}@${domain}) sudah mencakup variasi tanda titik (.) dan subaddressing (+) tak terbatas ke kotak surat yang sama.`
-                : `Included free with every SSO account: 1 primary mailbox (${user}@${domain}) with unlimited dot (.) variations and plus (+) subaddresses routed to the same inbox.`}
+                ? `Fasilitas gratis untuk setiap Akun VZ: 1 kotak surat utama (${user}@${domain}) sudah mencakup variasi tanda titik (.) dan subaddressing (+) tak terbatas ke kotak masuk yang sama.`
+                : `Included free with every Akun VZ: 1 primary mailbox (${user}@${domain}) with unlimited dot (.) variations and plus (+) subaddresses routed to the same inbox.`}
             </p>
           </div>
 
@@ -404,8 +482,8 @@ export function MailLandingGate({
             <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
               <span>
                 {lang === 'id'
-                  ? 'Tambah Mailbox & Alias Tanpa + / . (1 Akun SSO):'
-                  : 'Add Extra Mailbox & Custom Alias Without + / . (1 SSO):'}
+                  ? 'Tambah Mailbox & Alias Tanpa + / . (1 Akun VZ):'
+                  : 'Add Extra Mailbox & Custom Alias Without + / . (1 Akun VZ):'}
               </span>
               <span className="font-mono text-amber-600 dark:text-amber-400">
                 {lang === 'id'
@@ -417,11 +495,11 @@ export function MailLandingGate({
         </div>
       </section>
 
-      {/* 4-Column Architectural Proof Strip */}
+      {/* 4-Column Feature Proof Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         <div className="bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-500 font-mono">
-            <span>01. Local-First DB</span>
+            <span>01. Local-First</span>
             <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
@@ -431,8 +509,8 @@ export function MailLandingGate({
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             {lang === 'id'
-              ? 'Kotak masuk tidak disimpan permanen di database cloud. Begitu ditarik ke IndexedDB browser, antrean transit di Cloudflare Worker langsung dikosongkan.'
-              : 'Your inbox is never stored permanently in a cloud database. Once pulled into browser IndexedDB, the Cloudflare Worker transit queue is immediately purged.'}
+              ? 'Kotak masuk tidak disimpan permanen di server. Begitu pesan ditarik ke penyimpanan perangkat Anda, salinan antrean sementara langsung dikosongkan.'
+              : 'Your inbox is never stored permanently on remote servers. Once pulled to your device storage, the temporary transit queue is immediately purged.'}
           </p>
         </div>
 
@@ -448,8 +526,8 @@ export function MailLandingGate({
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             {lang === 'id'
-              ? 'Balas email secepat chat dengan tampilan gelembung yang terhubung ke chat.vz.gay, atau beralih ke tabel email klasik berdensitas tinggi.'
-              : 'Reply to emails as fast chat bubbles bridged with chat.vz.gay, or switch anytime to a high-density classic inbox table.'}
+              ? 'Balas email secepat chat dengan tampilan gelembung yang terhubung ke ekosistem vz.gay, atau beralih ke tabel email klasik berdensitas tinggi.'
+              : 'Reply to emails as fast chat bubbles across the vz.gay ecosystem, or switch anytime to a high-density classic inbox table.'}
           </p>
         </div>
 
@@ -466,13 +544,13 @@ export function MailLandingGate({
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             {lang === 'id'
               ? 'Pindahkan seluruh riwayat email antar perangkat lewat berkas standar .eml/.mbox atau kontainer terenkripsi AES-256-GCM (.enc MyVault).'
-              : 'Migrate your email history across devices using standard RFC 5322 .eml/.mbox files or AES-256-GCM password-encrypted .enc containers.'}
+              : 'Migrate your email history across devices using standard .eml/.mbox files or password-encrypted .enc MyVault containers.'}
           </p>
         </div>
 
         <div className="bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-500 font-mono">
-            <span>04. 2-in-1 Worker</span>
+            <span>04. Identitas 1:1</span>
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
@@ -482,8 +560,8 @@ export function MailLandingGate({
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             {lang === 'id'
-              ? `Satu deployment Cloudflare Worker melayani mail.vz.gay, links.vz.gay, halaman bio statis ${user}.${domain}, serta shortlink ${domain}/$SLUG.`
-              : `A single 2-in-1 Cloudflare Worker serves mail.vz.gay, links.vz.gay, static ${user}.${domain} bio pages, and ${domain}/$SLUG shortlinks.`}
+              ? `Satu identitas Akun VZ menghubungkan mail.vz.gay, links.vz.gay, halaman bio statis ${user}.${domain}, serta pemendek tautan ${domain}/$SLUG.`
+              : `One Akun VZ identity connects mail.vz.gay, links.vz.gay, static ${user}.${domain} bio pages, and ${domain}/$SLUG shortlinks.`}
           </p>
         </div>
       </section>
@@ -494,13 +572,13 @@ export function MailLandingGate({
           <div>
             <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white font-display">
               {lang === 'id'
-                ? 'Status Modul Akun SSO Anda (mail.vz.gay & links.vz.gay)'
-                : 'Your SSO Account Module Status (mail.vz.gay & links.vz.gay)'}
+                ? 'Status Modul Akun VZ Anda (mail.vz.gay & links.vz.gay)'
+                : 'Your Akun VZ Service Status (mail.vz.gay & links.vz.gay)'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {lang === 'id'
-                ? 'Setiap layanan bersifat opt-in dan dapat diaktifkan/dinonaktifkan dari sini maupun melalui dasbor terpusat myaccount.vz.gay.'
-                : 'Each service is opt-in and can be enabled or disabled here or via the central myaccount.vz.gay account dashboard.'}
+                ? 'Setiap layanan bersifat opt-in dan dapat dikelola dari sini maupun melalui portal terpadu myaccount.vz.gay.'
+                : 'Each service is opt-in and can be managed here or through the unified myaccount.vz.gay portal.'}
             </p>
           </div>
           {session.isAuthenticated ? (
@@ -510,7 +588,7 @@ export function MailLandingGate({
               rel="noopener noreferrer"
               className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-[#1B202B] hover:bg-slate-200 dark:hover:bg-[#242B3A] rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
             >
-              <span>myaccount.vz.gay</span>
+              <span>{lang === 'id' ? 'Kelola Akun VZ' : 'Manage VZ Account'}</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
           ) : (
@@ -519,7 +597,7 @@ export function MailLandingGate({
               onClick={onLoginWithAuth0}
               className="px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {lang === 'id' ? 'Masuk dengan SSO' : 'Sign In with SSO'}
+              {lang === 'id' ? 'Masuk dengan Akun VZ' : 'Sign In with Akun VZ'}
             </button>
           )}
         </div>
@@ -529,8 +607,8 @@ export function MailLandingGate({
             <thead>
               <tr className="border-b border-slate-200 dark:border-[#232732] text-xs text-slate-500 dark:text-slate-400">
                 <th className="py-2.5 pr-4 font-medium">Layanan / Service</th>
-                <th className="py-2.5 px-4 font-medium">Domain & Identitas</th>
-                <th className="py-2.5 px-4 font-medium">Status SSO</th>
+                <th className="py-2.5 px-4 font-medium">Domain &amp; Identitas</th>
+                <th className="py-2.5 px-4 font-medium">Status</th>
                 <th className="py-2.5 pl-4 text-right font-medium">Aksi</th>
               </tr>
             </thead>
@@ -540,26 +618,36 @@ export function MailLandingGate({
                   VZ Mail (mail.vz.gay)
                 </td>
                 <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">
-                  {user}@{domain} (+ / . aliases)
+                  {reservedAddress} (+ / . aliases)
                 </td>
                 <td className="py-2.5 px-4">
-                  {session.mailActivated ? (
+                  {session.vzMailActivated ? (
                     <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Active</span>
+                      <span>{lang === 'id' ? 'Aktif' : 'Active'}</span>
                     </span>
                   ) : (
-                    <span className="text-slate-500">Not Activated (Opt-In)</span>
+                    <span className="text-amber-600 dark:text-amber-400">
+                      {lang === 'id'
+                        ? 'Dicadangkan (Belum Aktif)'
+                        : 'Reserved (Inactive)'}
+                    </span>
                   )}
                 </td>
                 <td className="py-2.5 pl-4 text-right font-sans">
                   <button
                     type="button"
                     disabled={session.isAuthenticated && !canActivate}
-                    onClick={onActivateMail}
+                    onClick={() => void onActivateMail(legalAccepted || session.vzMailActivated)}
                     className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                   >
-                    {lang === 'id' ? 'Aktifkan Sekarang' : 'Activate Now'}
+                    {session.vzMailActivated
+                      ? lang === 'id'
+                        ? 'Buka Kotak Masuk'
+                        : 'Open Inbox'
+                      : lang === 'id'
+                        ? 'Aktifkan Sekarang'
+                        : 'Activate Now'}
                   </button>
                 </td>
               </tr>
@@ -568,16 +656,18 @@ export function MailLandingGate({
                   VZ Links (links.vz.gay)
                 </td>
                 <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300">
-                  {user}.{domain} & {domain}/$SLUG
+                  {user}.{domain} &amp; {domain}/$SLUG
                 </td>
                 <td className="py-2.5 px-4">
                   {session.linksActivated ? (
                     <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Active</span>
+                      <span>{lang === 'id' ? 'Aktif' : 'Active'}</span>
                     </span>
                   ) : (
-                    <span className="text-slate-500">Not Activated (Opt-In)</span>
+                    <span className="text-slate-500">
+                      {lang === 'id' ? 'Tersedia (Opt-In)' : 'Available (Opt-In)'}
+                    </span>
                   )}
                 </td>
                 <td className="py-2.5 pl-4 text-right font-sans">

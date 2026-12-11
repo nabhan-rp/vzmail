@@ -228,7 +228,7 @@ export function LinksLandingGate({
                     rel="noopener noreferrer"
                     className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
                   >
-                    <span>myaccount.vz.gay</span>
+                    <span>{lang === 'id' ? 'Kelola Akun VZ' : 'Manage VZ Account'}</span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 </div>
@@ -242,7 +242,9 @@ export function LinksLandingGate({
                     className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <span>
-                      {lang === 'id' ? 'Masuk SSO untuk Atur Bio' : 'Sign In SSO to Manage Bio'}
+                      {lang === 'id'
+                        ? 'Masuk Akun VZ untuk Atur Bio'
+                        : 'Sign In to Akun VZ to Manage Bio'}
                     </span>
                     <ArrowRight className="w-4 h-4 shrink-0" />
                   </button>
@@ -346,18 +348,18 @@ export function LinksLandingGate({
 
         <div className="bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-500 font-mono">
-            <span>03. Cloudflare Edge</span>
+            <span>03. Keamanan &amp; Analitik</span>
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
           <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
             {lang === 'id'
-              ? 'Tervalidasi & Tanpa Data Palsu'
-              : 'Validated & Real Edge Storage'}
+              ? 'Tervalidasi & Hitungan Klik Nyata'
+              : 'Validated & Real Click Analytics'}
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             {lang === 'id'
-              ? 'Setiap tautan dan hitungan klik disimpan nyata di Cloudflare D1 / KV dengan validasi URL otomatis.'
-              : 'Every link and click counter is stored directly in Cloudflare D1 / KV with automatic URL validation.'}
+              ? 'Setiap tautan dan hitungan klik tersimpan secara real-time dengan validasi URL otomatis dan perlindungan anti-reuse slug.'
+              : 'Every link and click counter is stored in real time with automatic URL validation and permanent anti-reuse slug protection.'}
           </p>
         </div>
       </section>

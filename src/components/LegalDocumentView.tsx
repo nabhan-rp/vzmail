@@ -29,7 +29,7 @@ function getTermsSections(lang: Language): LegalSection[] {
         heading: '1. Scope & Service Operator',
         paragraphs: [
           'These Terms of Service ("Terms") govern your access to and use of the vz.gay ecosystem services operated by PT Galeri Langkah Bahagia Yuwana ("galbay", "we", or "us"), including VZ Mail (mail.vz.gay and @imy.li mailboxes), VZ Links (links.vz.gay, *.imy.li multi-page Link-in-Bio profiles, and imy.li/ URL shortener), and related edge routing infrastructure.',
-          'Authentication is unified through accounts.vz.gay / myaccount.vz.gay (Auth0 SSO). Activation of VZ Mail and VZ Links is strictly opt-in; by activating either service or shortening a link on imy.li/, you agree to these Terms and our Privacy Policy.',
+          'Authentication is unified through Akun VZ (accounts.vz.gay / myaccount.vz.gay). Activation of VZ Mail and VZ Links is strictly opt-in; by activating either service or shortening a link on imy.li/, you agree to these Terms and our Privacy Policy.',
         ],
       },
       {
@@ -64,7 +64,7 @@ function getTermsSections(lang: Language): LegalSection[] {
         id: 'reserved-handles',
         heading: '4. Reserved System Usernames & Namespace Protection',
         paragraphs: [
-          'To protect user security and prevent social engineering, system and administrative handles are permanently reserved for official vz.gay and imy.li operations. This protection is synchronized across our Auth0 registration/login Actions, Cloudflare Worker APIs, and application interfaces.',
+          'To protect user security and prevent social engineering, system and administrative handles are permanently reserved for official vz.gay and imy.li operations. This protection is synchronized across Akun VZ registration/login checks, backend APIs, and application interfaces.',
         ],
         bullets: [
           'Reserved prefixes include (non-exhaustive): admin, administrator, root, system, web, webmaster, postmaster, hostmaster, noreply, no-reply, mailer-daemon, newsletter, cs, help, support, abuse, security, billing, legal, terms, privacy, sso, auth, api, www, mail, links, vz, imy, galbay.',
@@ -110,7 +110,7 @@ function getTermsSections(lang: Language): LegalSection[] {
       heading: '1. Ruang Lingkup Layanan & Identitas Operator',
       paragraphs: [
         'Syarat & Ketentuan Layanan ("Ketentuan") ini mengatur penggunaan seluruh layanan ekosistem vz.gay yang dioperasikan oleh PT Galeri Langkah Bahagia Yuwana ("galbay", "kami"), meliputi VZ Mail (mail.vz.gay dan kotak surat @imy.li), VZ Links (links.vz.gay, halaman Multi-Page Link-in-Bio *.imy.li, serta pemendek tautan imy.li/), beserta infrastruktur edge terkait.',
-        'Autentikasi akun dipusatkan melalui SSO Universal accounts.vz.gay / myaccount.vz.gay (Auth0). Aktivasi VZ Mail dan VZ Links bersifat opt-in (pilihan sukarela). Dengan mengaktifkan salah satu layanan atau menyingkat tautan melalui imy.li/, Anda menyatakan setuju dan terikat pada Ketentuan ini serta Kebijakan Privasi kami.',
+        'Autentikasi akun dipusatkan melalui sistem identitas terpadu Akun VZ (accounts.vz.gay / myaccount.vz.gay). Aktivasi VZ Mail dan VZ Links bersifat opt-in (pilihan sukarela). Dengan mengaktifkan salah satu layanan atau menyingkat tautan melalui imy.li/, Anda menyatakan setuju dan terikat pada Ketentuan ini serta Kebijakan Privasi kami.',
       ],
     },
     {
@@ -145,7 +145,7 @@ function getTermsSections(lang: Language): LegalSection[] {
       id: 'reserved-handles',
       heading: '4. Perlindungan Username Sistem (Reserved Usernames)',
       paragraphs: [
-        'Untuk melindungi keamanan pengguna dan mencegah penipuan rekayasa sosial, nama pengguna (username) yang bersifat administratif, teknis, atau sistem dicadangkan secara permanen bagi infrastruktur resmi vz.gay dan imy.li. Aturan ini disinkronkan di Auth0 Actions, Cloudflare Worker, dan aplikasi web.',
+        'Untuk melindungi keamanan pengguna dan mencegah penipuan rekayasa sosial, nama pengguna (username) yang bersifat administratif, teknis, atau sistem dicadangkan secara permanen bagi infrastruktur resmi vz.gay dan imy.li. Aturan ini disinkronkan di seluruh sistem Akun VZ, layanan backend, dan aplikasi web.',
       ],
       bullets: [
         'Daftar kata yang dilindungi mencakup (namun tidak terbatas pada): admin, administrator, root, system, web, webmaster, postmaster, hostmaster, noreply, no-reply, mailer-daemon, newsletter, cs, help, support, abuse, security, billing, legal, terms, privacy, sso, auth, api, www, mail, links, vz, imy, galbay.',
@@ -199,8 +199,8 @@ function getPrivacySections(lang: Language): LegalSection[] {
         id: 'auth-data',
         heading: '2. SSO Account Data & Avatar Isolation',
         paragraphs: [
-          'When you sign in through accounts.vz.gay (Auth0), we process your canonical username, Auth0 subject identifier (sub), display name, and SSO account email solely to authenticate sessions and enforce 1:1 namespace pairing between username@imy.li and username.imy.li.',
-          'Bio profile photos uploaded to VZ Links are completely decoupled from your Auth0 / myaccount.vz.gay SSO avatar. Changing or deleting your Bio photo never alters your SSO account photo, and your SSO photo is never automatically published on public *.imy.li pages.',
+          'When you sign in through Akun VZ (accounts.vz.gay), we process your canonical username, Akun VZ subject identifier (sub), display name, and account email solely to authenticate sessions and enforce 1:1 namespace pairing between username@imy.li and username.imy.li.',
+          'Bio profile photos uploaded to VZ Links are completely decoupled from your Akun VZ (myaccount.vz.gay) avatar. Changing or deleting your Bio photo never alters your Akun VZ photo, and your account photo is never automatically published on public *.imy.li pages.',
         ],
       },
       {
@@ -239,7 +239,7 @@ function getPrivacySections(lang: Language): LegalSection[] {
         id: 'subprocessors-rights',
         heading: '6. Infrastructure Sub-Processors & Your Data Rights',
         paragraphs: [
-          'We rely on vetted infrastructure sub-processors: Cloudflare, Inc. (Workers, D1, KV, R2, Email Routing & Email Sending) and Auth0 / Okta (Universal SSO authentication).',
+          'We operate core edge hosting and email transport on vetted global edge infrastructure alongside our first-party Akun VZ identity platform (accounts.vz.gay).',
           'Under Indonesia Personal Data Protection Law (UU PDP) and international privacy standards, you have the right to access, export (MyVault), rectify, temporarily deactivate, or permanently delete your data. For privacy requests, contact privacy@vz.gay or legal@vz.gay.',
         ],
       },
@@ -258,8 +258,8 @@ function getPrivacySections(lang: Language): LegalSection[] {
       id: 'auth-data',
       heading: '2. Data Akun SSO & Pemisahan Foto Profil',
       paragraphs: [
-        'Saat Anda masuk melalui accounts.vz.gay (Auth0), kami memproses username kanonik, ID subjek Auth0 (sub), nama tampilan, dan alamat email akun SSO semata-mata untuk autentikasi sesi serta menjaga pasangan identitas 1:1 antara username@imy.li dan username.imy.li.',
-        'Foto profil khusus Bio yang Anda unggah di VZ Links dipisahkan sepenuhnya dari foto akun SSO di myaccount.vz.gay. Mengubah atau menghapus foto Bio tidak mengubah foto akun SSO Anda, dan foto akun SSO tidak pernah ditampilkan otomatis di halaman publik *.imy.li.',
+        'Saat Anda masuk melalui Akun VZ (accounts.vz.gay), kami memproses nama pengguna kanonik, ID subjek Akun VZ (sub), nama tampilan, dan alamat email akun semata-mata untuk autentikasi sesi serta menjaga pasangan identitas 1:1 antara username@imy.li dan username.imy.li.',
+        'Foto profil khusus Bio yang Anda unggah di VZ Links dipisahkan sepenuhnya dari foto Akun VZ di myaccount.vz.gay. Mengubah atau menghapus foto Bio tidak mengubah foto Akun VZ Anda, dan foto akun tidak pernah ditampilkan otomatis di halaman publik *.imy.li.',
       ],
     },
     {
@@ -298,7 +298,7 @@ function getPrivacySections(lang: Language): LegalSection[] {
       id: 'subprocessors-rights',
       heading: '6. Sub-Pemroses Infrastruktur & Hak Data Pengguna',
       paragraphs: [
-        'Infrastruktur kami didukung oleh sub-pemroses terverifikasi: Cloudflare, Inc. (Workers, D1, KV, R2, Email Routing & Email Sending) serta Auth0 / Okta (autentikasi SSO Universal).',
+        'Infrastruktur kami dioperasikan menggunakan jaringan edge global terverifikasi beserta sistem identitas internal Akun VZ (accounts.vz.gay).',
         'Sesuai Undang-Undang Pelindungan Data Pribadi (UU PDP) dan standar privasi global, Anda berhak mengakses, mengekspor (MyVault), memperbarui, menonaktifkan sementara, maupun menghapus data Anda secara permanen. Hubungi privacy@vz.gay atau legal@vz.gay untuk permintaan terkait privasi.',
       ],
     },
