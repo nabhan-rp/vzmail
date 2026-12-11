@@ -108,9 +108,9 @@ binding = "IMAGES"
 # 8. Optional Zero-Latency Service Binding to VZ Accounts (`vzaccounts` — uncomment once `vzaccounts` Worker is deployed):
 #    Used for OIDC token/userinfo/JWKS exchange and Opt-In VZ Mail activation (`POST /internal/v1/mail/activate`).
 #    Falls back seamlessly to HTTPS `https://accounts.vz.gay` when commented out.
-# [[services]]
-# binding = "VZACCOUNTS"
-# service = "vzaccounts"
+ [[services]]
+ binding = "VZACCOUNTS"
+ service = "vzaccounts"
 #
 # 9. Required Internal RPC Secret (shared across vzaccounts, vzdashboard & vzmail):
 #      npx wrangler secret put INTERNAL_RPC_SECRET
