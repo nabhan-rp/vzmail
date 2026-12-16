@@ -159,6 +159,16 @@ import {
   type BlockMatchType,
   type MailBlockRule,
 } from '../src/utils/blockReportModel.ts';
+import {
+  SAFE_BROWSING_CACHE_TTL_SECONDS,
+  classifyRedirectVisitor,
+  evaluateShortlinkTargetSafety,
+  validateCustomShortlinkSlug,
+  validateRedirectShortlinkSlug,
+  type SafeBrowsingCacheEntry,
+  type ShortlinkTargetSafetyResult,
+  type VisitorClickCategory,
+} from '../src/utils/shortlinkGuard.ts';
 
 export interface CloudflareImagesTransformResult {
   response(): Response;
@@ -194,6 +204,14 @@ export interface SendEmailBinding {
   send(message: CloudflareSendEmailMessage): Promise<unknown>;
 }
 
+export interface CloudflareAnalyticsEngineDataset {
+  writeDataPoint(event?: {
+    blobs?: string[];
+    doubles?: number[];
+    indexes?: string[];
+  }): void;
+}
+
 export interface WorkerEnv {
   ASSETS?: Fetcher;
   VZACCOUNTS?: ServiceBindingFetcher;
@@ -201,6 +219,7 @@ export interface WorkerEnv {
   LINKS_KV?: KVNamespace;
   LINKS_DB?: D1Database;
   LINKS_MEDIA_R2?: R2Bucket;
+  LINKS_ANALYTICS?: CloudflareAnalyticsEngineDataset;
   IMAGES?: CloudflareImagesBinding;
   SEND_EMAIL?: SendEmailBinding;
   APP_DOMAIN?: string;
@@ -227,6 +246,7 @@ export interface WorkerEnv {
   TURNSTILE_SECRET_KEY?: string;
   TURNSTILE_SECRET?: string;
   TURNSTILE_HOSTNAMES?: string;
+  SAFE_BROWSING_API_KEY?: string;
   VZ_ECOSYSTEM_API_KEY?: string;
   VZ_ECOSYSTEM_API_KEYS?: string;
   VZ_ECOSYSTEM_ALLOWED_ORIGINS?: string;
@@ -577,10 +597,12 @@ const MAX_INBOUND_REJECT_BYTES = 10 * 1024 * 1024; // Reject >10 MB raw inbound 
 const MAX_PACKETS_PER_PULL = 50;
 
 // Cloudflare Edge Cache (`caches.default`) + bounded in-isolate hot cache
-// with instant invalidation on every write/update/delete/takedown mutation.
+// with positive (300s) + negative 404 (60s) caching and instant invalidation on mutations.
 const SHORTLINK_EDGE_CACHE_TTL_SECONDS = 300;
+const SHORTLINK_NEGATIVE_EDGE_CACHE_TTL_SECONDS = 60;
 const SHORTLINK_ISOLATE_CACHE_TTL_MS = 15_000;
-const SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES = 500;
+const SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES = 1000;
+const SHORTLINK_KV_READ_CACHE_TTL_SECONDS = 3600;
 const BIO_EDGE_CACHE_TTL_SECONDS = 60;
 const BIO_ISOLATE_CACHE_TTL_MS = 10_000;
 const BIO_ISOLATE_CACHE_MAX_ENTRIES = 200;
@@ -591,7 +613,11 @@ interface IsolateCacheEntry<T> {
   expiresAtMs: number;
 }
 
-const shortlinkIsolateCache = new Map<string, IsolateCacheEntry<ShortlinkRecord>>();
+type ShortlinkCacheEnvelope =
+  | { found: true; record: ShortlinkRecord }
+  | { found: false };
+
+const shortlinkIsolateCache = new Map<string, IsolateCacheEntry<ShortlinkCacheEnvelope>>();
 const bioIsolateCache = new Map<string, IsolateCacheEntry<BioWorkspaceData>>();
 
 function getDefaultEdgeCache(): Cache | null {
@@ -635,7 +661,11 @@ function getBoundedIsolateCache<T>(
 }
 
 function buildShortlinkEdgeCacheUrl(slug: string): string {
-  return `https://edge-cache.vz.internal/v1/shortlink/${encodeURIComponent(slug)}`;
+  return `https://edge-cache.vz.internal/v2/shortlink/${encodeURIComponent(slug)}`;
+}
+
+function buildSafeBrowsingEdgeCacheUrl(urlHashHex: string): string {
+  return `https://edge-cache.vz.internal/v1/safe-browsing/${encodeURIComponent(urlHashHex)}`;
 }
 
 function buildBioEdgeCacheUrl(username: string): string {
@@ -703,6 +733,31 @@ async function invalidateBioEdgeCache(username: string): Promise<void> {
   } catch {
     // Non-fatal edge cache delete failure
   }
+}
+
+async function runWorkerShortlinkTargetSafety(
+  env: WorkerEnv,
+  rawTarget: string,
+  ctx?: ExecutionContext
+): Promise<ShortlinkTargetSafetyResult> {
+  return evaluateShortlinkTargetSafety(rawTarget, {
+    primaryDomain: (env.PRIMARY_MAIL_DOMAIN || 'imy.li').trim().toLowerCase() || 'imy.li',
+    linksDomain: (env.LINKS_DOMAIN || 'links.vz.gay').trim().toLowerCase() || 'links.vz.gay',
+    safeBrowsingApiKey: (env.SAFE_BROWSING_API_KEY || '').trim(),
+    readSafeBrowsingCache: async (hashKey) =>
+      readEdgeCacheJson<SafeBrowsingCacheEntry>(buildSafeBrowsingEdgeCacheUrl(hashKey)),
+    writeSafeBrowsingCache: (hashKey, verdict) => {
+      writeEdgeCacheJson(
+        buildSafeBrowsingEdgeCacheUrl(hashKey),
+        verdict,
+        SAFE_BROWSING_CACHE_TTL_SECONDS,
+        ctx
+      );
+    },
+    onSafeBrowsingError: (reason) => {
+      logInfo('safe_browsing_check_fallback', { reason });
+    },
+  });
 }
 
 function buildAppCsp(auth0Domain?: string): string {
@@ -1605,6 +1660,35 @@ function parseKvShortlinkRecord(slug: string, raw: string | null): ShortlinkReco
   };
 }
 
+async function promoteLegacyKvShortlinkToD1(
+  env: WorkerEnv,
+  record: ShortlinkRecord
+): Promise<void> {
+  if (!env.LINKS_DB || !(await ensureLinksD1Schema(env))) return;
+  try {
+    await env.LINKS_DB.prepare(
+      'INSERT OR IGNORE INTO shortlinks (slug, owner_user, title, target_url, is_custom_slug, clicks, created_at, last_clicked_at, path_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind(
+        record.slug,
+        record.ownerUser,
+        record.title,
+        record.targetUrl,
+        record.isCustomSlug ? 1 : 0,
+        record.clicks,
+        record.createdAt,
+        record.lastClickedAt,
+        resolveShortlinkPathMode(record.pathMode, 'legacy_s')
+      )
+      .run();
+    if (env.LINKS_KV) {
+      await env.LINKS_KV.delete(`short:${record.slug}`).catch(() => {});
+    }
+  } catch (err) {
+    logError('d1_promote_legacy_kv_shortlink_failed', err, { slug: record.slug });
+  }
+}
+
 async function getShortlinkRecord(
   env: WorkerEnv,
   slug: string,
@@ -1614,22 +1698,36 @@ async function getShortlinkRecord(
   if (useEdgeCache) {
     const isolateHit = getBoundedIsolateCache(shortlinkIsolateCache, slug);
     if (isolateHit) {
-      return isolateHit;
+      return isolateHit.found ? isolateHit.record : null;
     }
-    const edgeHit = await readEdgeCacheJson<ShortlinkRecord>(buildShortlinkEdgeCacheUrl(slug));
-    if (edgeHit && typeof edgeHit.targetUrl === 'string' && edgeHit.slug === slug) {
-      setBoundedIsolateCache(
-        shortlinkIsolateCache,
-        slug,
-        edgeHit,
-        SHORTLINK_ISOLATE_CACHE_TTL_MS,
-        SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES
-      );
-      return edgeHit;
+    const edgeHit = await readEdgeCacheJson<ShortlinkCacheEnvelope>(buildShortlinkEdgeCacheUrl(slug));
+    if (edgeHit && typeof edgeHit.found === 'boolean') {
+      if (edgeHit.found && edgeHit.record && typeof edgeHit.record.targetUrl === 'string' && edgeHit.record.slug === slug) {
+        setBoundedIsolateCache(
+          shortlinkIsolateCache,
+          slug,
+          edgeHit,
+          SHORTLINK_ISOLATE_CACHE_TTL_MS,
+          SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES
+        );
+        return edgeHit.record;
+      }
+      if (!edgeHit.found) {
+        setBoundedIsolateCache(
+          shortlinkIsolateCache,
+          slug,
+          { found: false },
+          SHORTLINK_ISOLATE_CACHE_TTL_MS,
+          SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES
+        );
+        return null;
+      }
     }
   }
 
   let found: ShortlinkRecord | null = null;
+  let foundFromLegacyKv = false;
+  let storageHadError = false;
   if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
     try {
       const row = await env.LINKS_DB.prepare(
@@ -1661,27 +1759,63 @@ async function getShortlinkRecord(
         };
       }
     } catch (err) {
+      storageHadError = true;
       logError('d1_get_shortlink_failed', err, { slug });
     }
   }
   if (!found && env.LINKS_KV) {
-    const raw = await env.LINKS_KV.get(`short:${slug}`, 'text');
-    found = parseKvShortlinkRecord(slug, raw);
+    try {
+      const raw = await env.LINKS_KV.get(`short:${slug}`, {
+        type: 'text',
+        cacheTtl: SHORTLINK_KV_READ_CACHE_TTL_SECONDS,
+      });
+      found = parseKvShortlinkRecord(slug, raw);
+      if (found) {
+        foundFromLegacyKv = true;
+      }
+    } catch (err) {
+      storageHadError = true;
+      logError('kv_get_shortlink_failed', err, { slug });
+    }
   }
-  if (found && useEdgeCache) {
-    setBoundedIsolateCache(
-      shortlinkIsolateCache,
-      slug,
-      found,
-      SHORTLINK_ISOLATE_CACHE_TTL_MS,
-      SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES
-    );
-    writeEdgeCacheJson(
-      buildShortlinkEdgeCacheUrl(slug),
-      found,
-      SHORTLINK_EDGE_CACHE_TTL_SECONDS,
-      options?.ctx
-    );
+
+  if (found && foundFromLegacyKv && env.LINKS_DB && options?.ctx) {
+    options.ctx.waitUntil(promoteLegacyKvShortlinkToD1(env, found));
+  }
+
+  if (useEdgeCache) {
+    if (found) {
+      const positiveEnvelope: ShortlinkCacheEnvelope = { found: true, record: found };
+      setBoundedIsolateCache(
+        shortlinkIsolateCache,
+        slug,
+        positiveEnvelope,
+        SHORTLINK_ISOLATE_CACHE_TTL_MS,
+        SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES
+      );
+      writeEdgeCacheJson(
+        buildShortlinkEdgeCacheUrl(slug),
+        positiveEnvelope,
+        SHORTLINK_EDGE_CACHE_TTL_SECONDS,
+        options?.ctx
+      );
+    } else if (!storageHadError) {
+      // Negative cache confirmed 404 misses (60s edge / 15s isolate) to shield D1 & KV from bot floods
+      const negativeEnvelope: ShortlinkCacheEnvelope = { found: false };
+      setBoundedIsolateCache(
+        shortlinkIsolateCache,
+        slug,
+        negativeEnvelope,
+        SHORTLINK_ISOLATE_CACHE_TTL_MS,
+        SHORTLINK_ISOLATE_CACHE_MAX_ENTRIES
+      );
+      writeEdgeCacheJson(
+        buildShortlinkEdgeCacheUrl(slug),
+        negativeEnvelope,
+        SHORTLINK_NEGATIVE_EDGE_CACHE_TTL_SECONDS,
+        options?.ctx
+      );
+    }
   }
   return found;
 }
@@ -2182,6 +2316,9 @@ async function generateFreshAvailableShortlinkSlug(
   const lengths = startLength === 6 ? [6, 6, 6, 6, 7, 7, 7, 8, 8] : [7, 7, 7, 8, 8, 8];
   for (const len of lengths) {
     const candidate = generateShortlinkCode(len);
+    if (!validateCustomShortlinkSlug(candidate).ok) {
+      continue;
+    }
     const [active, retired] = await Promise.all([
       getShortlinkRecord(env, candidate),
       getRetiredShortlinkRecord(env, candidate),
@@ -2609,28 +2746,57 @@ async function updateAbuseReportRecord(
   return updated;
 }
 
-async function incrementShortlinkClick(env: WorkerEnv, slug: string): Promise<void> {
+async function incrementShortlinkClick(
+  env: WorkerEnv,
+  slug: string,
+  meta?: {
+    isBot?: boolean;
+    category?: VisitorClickCategory;
+    country?: string | null;
+    targetHost?: string;
+    pathKind?: 'root' | 'legacy_s';
+  }
+): Promise<void> {
+  const isBot = Boolean(meta?.isBot);
+  const category = meta?.category || (isBot ? 'crawler' : 'human');
+
+  // 1. Optional non-blocking Cloudflare Workers Analytics Engine (unlimited writes/sec, zero KV write quota)
+  if (env.LINKS_ANALYTICS) {
+    try {
+      env.LINKS_ANALYTICS.writeDataPoint({
+        blobs: [
+          slug.slice(0, 64),
+          (meta?.targetHost || 'unknown').slice(0, 128),
+          category,
+          (meta?.country || 'XX').slice(0, 8),
+          meta?.pathKind || 'root',
+        ],
+        doubles: [1],
+        indexes: [slug.slice(0, 64)],
+      });
+    } catch (err) {
+      logError('analytics_engine_click_write_failed', err, { slug });
+    }
+  }
+
+  // 2. Skip D1 counter writes for messaging link-previewers, prefetch hints, and crawlers
+  if (isBot) {
+    return;
+  }
+
+  // 3. Increment human click counter strictly in D1 (never call KV.put() per click to avoid 1 write/sec KV limits)
+  if (!env.LINKS_DB) {
+    return;
+  }
+
   const now = new Date().toISOString();
   try {
-    if (env.LINKS_DB && (await ensureLinksD1Schema(env))) {
-      const res = await env.LINKS_DB.prepare(
+    if (await ensureLinksD1Schema(env)) {
+      await env.LINKS_DB.prepare(
         'UPDATE shortlinks SET clicks = clicks + 1, last_clicked_at = ? WHERE slug = ?'
       )
         .bind(now, slug)
         .run();
-      if ((res.meta?.changes ?? 0) > 0) {
-        return;
-      }
-    }
-    if (env.LINKS_KV) {
-      const raw = await env.LINKS_KV.get(`short:${slug}`, 'text');
-      const rec = parseKvShortlinkRecord(slug, raw);
-      if (rec) {
-        await env.LINKS_KV.put(
-          `short:${slug}`,
-          JSON.stringify({ ...rec, clicks: rec.clicks + 1, lastClickedAt: now })
-        );
-      }
     }
   } catch (err) {
     logError('shortlink_click_increment_failed', err, { slug });
@@ -4153,6 +4319,8 @@ async function handleApiRequest(
           resolveTurnstileSecretKey(env.TURNSTILE_SECRET_KEY, env.TURNSTILE_SECRET)
         ),
         turnstileHostnamesConfigured: Boolean((env.TURNSTILE_HOSTNAMES || '').trim()),
+        safeBrowsingProtected: Boolean((env.SAFE_BROWSING_API_KEY || '').trim()),
+        analyticsEngineBound: Boolean(env.LINKS_ANALYTICS),
         vzEcosystemApiKeyConfigured: Boolean(
           (env.VZ_ECOSYSTEM_API_KEY || '').trim() || (env.VZ_ECOSYSTEM_API_KEYS || '').trim()
         ),
@@ -4163,6 +4331,8 @@ async function handleApiRequest(
         cpuLimitMs: WORKER_CPU_LIMIT_MS,
         edgeCacheEnabled: true,
         shortlinkEdgeCacheTtlSeconds: SHORTLINK_EDGE_CACHE_TTL_SECONDS,
+        shortlinkNegativeCacheTtlSeconds: SHORTLINK_NEGATIVE_EDGE_CACHE_TTL_SECONDS,
+        shortlinkKvReadCacheTtlSeconds: SHORTLINK_KV_READ_CACHE_TTL_SECONDS,
         bioEdgeCacheTtlSeconds: BIO_EDGE_CACHE_TTL_SECONDS,
         cronMaintenanceEnabled: true,
         maxEmailBodyChars: MAX_EMAIL_BODY_CHARS,
@@ -5669,22 +5839,30 @@ async function handleApiRequest(
       }
     }
 
-    const rawTarget = String(parsed.data.targetUrl || '').trim();
-    const withProtocol = /^https?:\/\//i.test(rawTarget) ? rawTarget : `https://${rawTarget}`;
-    const safeTarget = sanitizeExternalUrl(withProtocol, {
-      allowMailto: false,
-      blockPrivateHosts: true,
-    });
-    if (!safeTarget) {
+    const targetSafety = await runWorkerShortlinkTargetSafety(
+      env,
+      String(parsed.data.targetUrl || ''),
+      ctx
+    );
+    if (!targetSafety.ok || !targetSafety.safeTarget) {
+      logInfo('shortlink_target_blocked', {
+        action: 'create',
+        blockReason: targetSafety.blockReason || 'invalid_url',
+        safeBrowsingThreatType: targetSafety.safeBrowsingThreatType || null,
+        host: url.hostname,
+      });
       return jsonResponse(
         {
           ok: false,
-          error: 'URL tujuan tidak valid atau diblokir. Gunakan alamat https:// publik yang sah.',
+          error:
+            targetSafety.error ||
+            'URL tujuan tidak valid atau diblokir. Gunakan alamat https:// publik yang sah.',
         },
         400,
         shortlinkCorsHeaders
       );
     }
+    const safeTarget = targetSafety.safeTarget;
 
     const rawCustom = String(parsed.data.customSlug ?? parsed.data.slug ?? '').trim();
     let finalSlug = '';
@@ -5692,18 +5870,23 @@ async function handleApiRequest(
     let reclaimedRetiredSlug = false;
 
     if (rawCustom) {
-      const cleanCustom = sanitizeShortlinkSlugInput(rawCustom);
-      if (!cleanCustom) {
+      const customSlugCheck = validateCustomShortlinkSlug(rawCustom);
+      if (!customSlugCheck.ok) {
+        logInfo('shortlink_custom_slug_blocked', {
+          action: 'create',
+          ruleId: customSlugCheck.ruleId || 'invalid_format',
+          host: url.hostname,
+        });
         return jsonResponse(
           {
             ok: false,
-            error:
-              'Custom slug harus 2–48 karakter (huruf kecil, angka, tanda hubung) dan bukan kata sistem.',
+            error: customSlugCheck.error,
           },
           400,
           shortlinkCorsHeaders
         );
       }
+      const cleanCustom = customSlugCheck.slug;
       const [existing, retired] = await Promise.all([
         getShortlinkRecord(env, cleanCustom),
         getRetiredShortlinkRecord(env, cleanCustom),
@@ -5810,17 +5993,21 @@ async function handleApiRequest(
     let finalSlug = oldSlug;
 
     if (isSlugChanging) {
-      const cleanNextSlug = sanitizeShortlinkSlugInput(rawNextSlug);
-      if (!cleanNextSlug) {
+      const nextSlugCheck = validateCustomShortlinkSlug(rawNextSlug);
+      if (!nextSlugCheck.ok) {
+        logInfo('shortlink_custom_slug_blocked', {
+          action: 'update',
+          ruleId: nextSlugCheck.ruleId || 'invalid_format',
+        });
         return jsonResponse(
           {
             ok: false,
-            error:
-              'Slug baru harus 2–48 karakter (huruf kecil, angka, tanda hubung) dan bukan kata sistem.',
+            error: nextSlugCheck.error,
           },
           400
         );
       }
+      const cleanNextSlug = nextSlugCheck.slug;
       if (cleanNextSlug !== oldSlug) {
         const [conflict, retired] = await Promise.all([
           getShortlinkRecord(env, cleanNextSlug),
@@ -5839,21 +6026,29 @@ async function handleApiRequest(
       finalSlug = cleanNextSlug;
     }
 
-    const rawTarget = String(parsed.data.targetUrl ?? existing.targetUrl).trim();
-    const withProtocol = /^https?:\/\//i.test(rawTarget) ? rawTarget : `https://${rawTarget}`;
-    const safeTarget = sanitizeExternalUrl(withProtocol, {
-      allowMailto: false,
-      blockPrivateHosts: true,
-    });
-    if (!safeTarget) {
+    const targetSafety = await runWorkerShortlinkTargetSafety(
+      env,
+      String(parsed.data.targetUrl ?? existing.targetUrl),
+      ctx
+    );
+    if (!targetSafety.ok || !targetSafety.safeTarget) {
+      logInfo('shortlink_target_blocked', {
+        action: 'update',
+        slug: oldSlug,
+        blockReason: targetSafety.blockReason || 'invalid_url',
+        safeBrowsingThreatType: targetSafety.safeBrowsingThreatType || null,
+      });
       return jsonResponse(
         {
           ok: false,
-          error: 'URL tujuan tidak valid atau diblokir. Gunakan alamat https:// publik yang sah.',
+          error:
+            targetSafety.error ||
+            'URL tujuan tidak valid atau diblokir. Gunakan alamat https:// publik yang sah.',
         },
         400
       );
     }
+    const safeTarget = targetSafety.safeTarget;
 
     const nextTitle =
       parsed.data.title !== undefined
@@ -6037,15 +6232,24 @@ async function handleApiRequest(
 
     if (item.itemType === 'shortlink') {
       const rawPayload = item.payload as Partial<ShortlinkRecord>;
-      const safeTarget = sanitizeExternalUrl(String(rawPayload.targetUrl || ''), {
-        allowMailto: false,
-        blockPrivateHosts: true,
-      });
-      if (!safeTarget) {
+      const targetSafety = await runWorkerShortlinkTargetSafety(
+        env,
+        String(rawPayload.targetUrl || ''),
+        ctx
+      );
+      if (!targetSafety.ok || !targetSafety.safeTarget) {
         await hardDeleteRecycleBinItem(env, ownerUser, itemId);
-        return jsonResponse({ ok: false, error: 'URL shortlink tidak valid untuk dipulihkan.' }, 400);
+        return jsonResponse(
+          {
+            ok: false,
+            error: targetSafety.error || 'URL shortlink tidak valid untuk dipulihkan.',
+          },
+          400
+        );
       }
-      const candidateSlug = sanitizeShortlinkSlugInput(String(rawPayload.slug || ''));
+      const safeTarget = targetSafety.safeTarget;
+      const restoredSlugCheck = validateCustomShortlinkSlug(String(rawPayload.slug || ''));
+      const candidateSlug = restoredSlugCheck.ok ? restoredSlugCheck.slug : null;
       let targetSlug = candidateSlug || (await generateFreshAvailableShortlinkSlug(env, 6));
       let replacedSlugDueToConflict = !candidateSlug;
       if (candidateSlug) {
@@ -7159,9 +7363,11 @@ export default {
 
       const buildShortlinkRedirectOrNotFound = async (
         rawCandidate: string,
-        displayPath: string
+        displayPath: string,
+        pathKind: 'root' | 'legacy_s'
       ): Promise<Response> => {
-        const slug = sanitizeSlug(rawCandidate);
+        // Pre-filter scanner paths & invalid lengths before touching D1 or KV (0 quota cost)
+        const slug = validateRedirectShortlinkSlug(rawCandidate);
         if (slug) {
           const record = await getShortlinkRecord(env, slug, { useEdgeCache: true, ctx });
           if (record) {
@@ -7171,7 +7377,29 @@ export default {
             });
             if (safeTarget) {
               if (request.method === 'GET') {
-                ctx.waitUntil(incrementShortlinkClick(env, slug));
+                const visitor = classifyRedirectVisitor({
+                  userAgent: request.headers.get('User-Agent'),
+                  purpose: request.headers.get('Purpose'),
+                  secPurpose: request.headers.get('Sec-Purpose'),
+                  xPurpose: request.headers.get('X-Purpose'),
+                  xMoz: request.headers.get('X-Moz'),
+                });
+                let targetHost = 'unknown';
+                try {
+                  targetHost = new URL(safeTarget).hostname.toLowerCase();
+                } catch {
+                  targetHost = 'unknown';
+                }
+                const cfMeta = (request as unknown as { cf?: { country?: string } }).cf;
+                ctx.waitUntil(
+                  incrementShortlinkClick(env, slug, {
+                    isBot: visitor.isBot,
+                    category: visitor.category,
+                    country: typeof cfMeta?.country === 'string' ? cfMeta.country : null,
+                    targetHost,
+                    pathKind,
+                  })
+                );
               }
               return new Response(null, {
                 status: 302,
@@ -7204,14 +7432,14 @@ export default {
       if (isGetOrHead && url.pathname.startsWith('/s/')) {
         const rawSlug = url.pathname.replace(/^\/s\//, '').split('/')[0] || '';
         if (rawSlug) {
-          return await buildShortlinkRedirectOrNotFound(rawSlug, `s/${rawSlug}`);
+          return await buildShortlinkRedirectOrNotFound(rawSlug, `s/${rawSlug}`, 'legacy_s');
         }
       }
 
       if (isGetOrHead && isShortlinkApexHost) {
         const rootCandidate = extractRootShortlinkSlug(url.pathname);
         if (rootCandidate) {
-          return await buildShortlinkRedirectOrNotFound(rootCandidate, rootCandidate);
+          return await buildShortlinkRedirectOrNotFound(rootCandidate, rootCandidate, 'root');
         }
       }
 

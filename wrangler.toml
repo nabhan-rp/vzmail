@@ -105,9 +105,16 @@ binding = "IMAGES"
 # [[send_email]]
 # name = "SEND_EMAIL"
 
-# 8. Optional Zero-Latency Service Binding to VZ Accounts (`vzaccounts` — uncomment once `vzaccounts` Worker is deployed):
+# 7. Optional Cloudflare Workers Analytics Engine for high-volume shortlink click telemetry:
+#    Enable Workers Analytics Engine in Cloudflare Dashboard, then uncomment below.
+#    Non-blocking, unlimited writes/sec (10M data points/mo included on Workers Paid).
+# [[analytics_engine_datasets]]
+# binding = "LINKS_ANALYTICS"
+# dataset = "vzlinks_clicks"
+
+# 8. Zero-Latency Service Binding to VZ Accounts (`vzaccounts`):
 #    Used for OIDC token/userinfo/JWKS exchange and Opt-In VZ Mail activation (`POST /internal/v1/mail/activate`).
-#    Falls back seamlessly to HTTPS `https://accounts.vz.gay` when commented out.
+#    Falls back seamlessly to HTTPS `https://accounts.vz.gay` if commented out.
  [[services]]
  binding = "VZACCOUNTS"
  service = "vzaccounts"
@@ -115,7 +122,10 @@ binding = "IMAGES"
 # 9. Required Internal RPC Secret (shared across vzaccounts, vzdashboard & vzmail):
 #      npx wrangler secret put INTERNAL_RPC_SECRET
 #
-# 10. Outbound Provider Secrets (set via Workers Dashboard Settings -> Variables and Secrets, or CLI):
+# 10. Optional Google Safe Browsing API v4 Key (automatic phishing/malware screening on imy.li):
+#      npx wrangler secret put SAFE_BROWSING_API_KEY
+#
+# 11. Outbound Provider Secrets (set via Workers Dashboard Settings -> Variables and Secrets, or CLI):
 #    Option A — Hybrid cPanel/WHM Outbound Relay ($0, zero storage on karya.kreasi.org):
 #      npx wrangler secret put CPANEL_RELAY_URL
 #      npx wrangler secret put CPANEL_RELAY_SECRET

@@ -1,8 +1,21 @@
 # Changelog (Pengembangan Prarilis)
 
-Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.8-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
+Seluruh catatan perubahan prarilis bertahap (`v0.1.0-alpha` → `v0.9.9-dev`) untuk layanan **VZ Mail** (`mail.vz.gay`) dan **VZ Links** (`links.vz.gay`, `*.imy.li`, `imy.li/`) oleh **PT Galeri Langkah Bahagia Yuwana (galbay)**.
 
 Format ini mengikuti prinsip [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/spec/v2.0.0.html) prarilis. Versi web publik tersedia di [`/changelog`](https://mail.vz.gay/changelog) dan [`https://links.vz.gay/changelog`](https://links.vz.gay/changelog).
+
+---
+
+## VZ Links (`imy.li`) — `v0.9.9-dev` (2026-12-16)
+
+**Tahap:** Pengembangan (`dev`)  
+**Domain:** `imy.li` · `links.vz.gay`  
+**Tonggak:** Filter Keamanan URL, Anti-404 Bot Cache & Analitik Klik Bebas `KV.put()`
+
+### Added & Hardened
+- **Anti-Phishing Terpadu 3 Lapis (Sinkron `domainRules.ts` VZ Builder + Zona Resmi PANDI `.id`):** Menyinkronkan katalog blokir bank/fintech/pinjol/kripto, merek teknologi & e-commerce, kementerian/lembaga RI, tokoh publik, proyek ekosistem VZ, pola pancingan phishing, serta judol/konten dewasa ke custom slug `imy.li/<slug>`, subdomain bio/handle `*.imy.li`, dan URL tujuan (`targetUrl`). Dilengkapi *allowlist* zona institusi resmi PANDI (`.go.id`, `.mil.id`, `.desa.id`, `.ac.id`, `.sch.id`, `.ponpes.id`, `.kop.id`, `.net.id`) & domain resmi terverifikasi untuk mencegah *false positive*, anti-loop `imy.li`, serta pengecekan opsional Google Safe Browsing API v4 (timeout 2,5 detik + cache edge 10 menit).
+- **Pre-Filter Path Bot Scanner, Negative Cache 404 & KV `cacheTtl` 1 Jam:** Menolak path scanner bot umum (`/wp-admin`, `/phpmyadmin`, `/xmlrpc`, dll.) serta format slug tidak sah sebelum menyentuh D1/KV, menambahkan *negative cache* 404 (60 detik edge / 15 detik isolate dengan invalidasi otomatis saat slug dibuat), dan menyetel `cacheTtl: 3600` pada fallback `LINKS_KV.get()`.
+- **Analitik Klik Bebas `KV.put()`, Filter Bot Pratinjau & Opsi Workers Analytics Engine:** Menghapus total `KV.put()` pada alur klik (dengan promosi otomatis 1× shortlink KV lama ke D1), menyaring bot pratinjau pesan (WhatsApp, Telegram, Discord, crawler, prefetch) agar tidak menggelembungkan hitungan klik D1, dan menambahkan dukungan non-blocking opsional `LINKS_ANALYTICS` (Cloudflare Workers Analytics Engine).
 
 ---
 

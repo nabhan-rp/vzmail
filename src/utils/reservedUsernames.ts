@@ -1,14 +1,29 @@
+import {
+  ECOSYSTEM_PROJECT_TERMS,
+  FINANCIAL_BRAND_TERMS,
+  GOVERNMENT_INSTITUTION_TERMS,
+  JUDOL_ILLEGAL_TERMS,
+  PHISHING_LURE_TERMS,
+  PUBLIC_FIGURE_TERMS,
+  TECH_ECOMMERCE_BRAND_TERMS,
+  checkIdentifierAntiPhishingGuard,
+} from './antiPhishingRules.ts';
+
 export type ReservedCategory =
   | 'mail_rfc'
   | 'support_ops'
   | 'infrastructure'
-  | 'legal_brand';
+  | 'legal_brand'
+  | 'anti_phishing_brand'
+  | 'government_public'
+  | 'illegal_abuse';
 
 export interface ReservedUsernameCheck {
   isReserved: boolean;
   canonical: string;
   matchedTerm: string | null;
   category: ReservedCategory | null;
+  reason?: string;
 }
 
 export const RESERVED_USERNAMES_BY_CATEGORY: Record<
@@ -203,6 +218,19 @@ export const RESERVED_USERNAMES_BY_CATEGORY: Record<
     'whois',
     'cloudflare',
     'auth0',
+    ...ECOSYSTEM_PROJECT_TERMS,
+  ],
+  anti_phishing_brand: [
+    ...FINANCIAL_BRAND_TERMS,
+    ...TECH_ECOMMERCE_BRAND_TERMS,
+  ],
+  government_public: [
+    ...GOVERNMENT_INSTITUTION_TERMS,
+    ...PUBLIC_FIGURE_TERMS,
+  ],
+  illegal_abuse: [
+    ...JUDOL_ILLEGAL_TERMS,
+    ...PHISHING_LURE_TERMS,
   ],
 };
 
@@ -255,6 +283,29 @@ export function checkReservedUsername(raw: string): ReservedUsernameCheck {
       category,
     };
   }
+
+  // Sync full anti-phishing, anti-impersonation, and illegal-content guard from VZ Builder
+  const guard = checkIdentifierAntiPhishingGuard(raw, 'bio_username');
+  if (guard.blocked) {
+    const mappedCategory: ReservedCategory =
+      guard.ruleId === 'judol_illegal' || guard.ruleId === 'phishing_lure'
+        ? 'illegal_abuse'
+        : guard.ruleId === 'government_institution' || guard.ruleId === 'public_figure'
+          ? 'government_public'
+          : guard.ruleId === 'dns_infrastructure'
+            ? 'infrastructure'
+            : guard.ruleId === 'ecosystem_brand'
+              ? 'legal_brand'
+              : 'anti_phishing_brand';
+    return {
+      isReserved: true,
+      canonical,
+      matchedTerm: guard.matchedTerm || canonical,
+      category: mappedCategory,
+      reason: guard.reason,
+    };
+  }
+
   return {
     isReserved: false,
     canonical,
@@ -278,6 +329,15 @@ export function getReservedCategoryLabel(
   }
   if (category === 'legal_brand') {
     return lang === 'id' ? 'Hukum & Merek Ekosistem' : 'Legal & Ecosystem Brand';
+  }
+  if (category === 'anti_phishing_brand') {
+    return lang === 'id' ? 'Merek Finansial & Teknologi (Anti-Phishing)' : 'Financial & Tech Brand (Anti-Phishing)';
+  }
+  if (category === 'government_public') {
+    return lang === 'id' ? 'Instansi Negara & Tokoh Publik' : 'Government & Public Figure';
+  }
+  if (category === 'illegal_abuse') {
+    return lang === 'id' ? 'Konten Terlarang & Pola Phishing' : 'Prohibited Content & Phishing Pattern';
   }
   return lang === 'id' ? 'Username Sistem' : 'System Username';
 }

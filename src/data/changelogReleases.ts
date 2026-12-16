@@ -31,8 +31,8 @@ export interface ChangelogServiceRelease {
   highlights: ChangelogItem[];
 }
 
-export const CHANGELOG_VERSION = 'v0.9.8-dev';
-export const CHANGELOG_RELEASE_DATE = '2026-12-09';
+export const CHANGELOG_VERSION = 'v0.9.9-dev';
+export const CHANGELOG_RELEASE_DATE = '2026-12-16';
 
 export const CHANGELOG_STAGE_LABELS: Record<
   ChangelogReleaseStage,
@@ -75,6 +75,61 @@ export const CHANGELOG_CATEGORY_LABELS: Record<
 };
 
 export const CHANGELOG_RELEASES: readonly ChangelogServiceRelease[] = [
+  {
+    serviceId: 'vz-links',
+    affectedServices: ['vz-links'],
+    serviceName: 'VZ Links (imy.li)',
+    domains: ['imy.li', 'links.vz.gay'],
+    version: '0.9.9-dev',
+    stage: 'dev',
+    releaseDate: '2026-12-16',
+    codename: {
+      id: 'Filter Keamanan URL, Anti-404 Bot & Analitik Klik Akurat',
+      en: 'URL Safety Screening, Anti-404 Bot Cache & Accurate Click Analytics',
+    },
+    summary: {
+      id: 'Memperkuat reputasi domain imy.li dengan penyaringan otomatis URL berisiko, penolakan cepat pemindai bot 404 sebelum menyentuh basis data, serta statistik klik yang bersih dari bot pratinjau pesan.',
+      en: 'Hardens imy.li domain reputation with automated unsafe URL screening, instant 404 bot-scanner rejection before database lookups, and cleaner click metrics filtered from link-preview bots.',
+    },
+    highlights: [
+      {
+        id: 'links-099-url-safety',
+        category: 'privacy_security',
+        title: {
+          id: 'Anti-Phishing Terpadu (Sinkron VZ Builder & Zona Resmi PANDI .id)',
+          en: 'Unified Anti-Phishing Shield (Synced with VZ Builder & Official PANDI .id Zones)',
+        },
+        description: {
+          id: 'Custom slug imy.li, subdomain bio *.imy.li, dan URL tujuan kini disaring menggunakan katalog anti-impersonasi bank/fintech, kementerian/lembaga RI, tokoh publik, pola phishing, serta judol/konten ilegal. Domain resmi institusi PANDI (.go.id, .desa.id, .ac.id, .sch.id, .ponpes.id, .kop.id, .mil.id, .net.id) dan situs resmi terverifikasi tetap lolos tanpa false positive, dilengkapi dukungan opsional Google Safe Browsing.',
+          en: 'Custom imy.li slugs, *.imy.li bio subdomains, and target URLs are now screened against the unified anti-impersonation catalog (banking/fintech, RI ministries, public figures, phishing lures, gambling/illegal content), while official PANDI regulated zones (.go.id, .desa.id, .ac.id, .sch.id, .ponpes.id, .kop.id, .mil.id, .net.id) and verified brand domains pass with zero false positives, plus optional Google Safe Browsing checks.',
+        },
+      },
+      {
+        id: 'links-099-anti-404',
+        category: 'seo_infra',
+        title: {
+          id: 'Penolakan Cepat Scanner Bot & Negative Cache 404',
+          en: 'Instant Bot-Scanner Pre-Filter & 404 Negative Caching',
+        },
+        description: {
+          id: 'Permintaan sampah ke jalur pemindai umum dan format slug tidak sah langsung mendapat 404 tanpa membaca basis data, dilengkapi negative cache 60 detik dengan pembersihan otomatis saat slug baru dibuat.',
+          en: 'Junk requests targeting common scanner paths or invalid slug formats return 404 immediately without touching storage, backed by 60-second negative caching with automatic invalidation on new link creation.',
+        },
+      },
+      {
+        id: 'links-099-clean-clicks',
+        category: 'core',
+        title: {
+          id: 'Statistik Klik Manusia yang Lebih Akurat & Tahan Trafik Viral',
+          en: 'Cleaner Human Click Counts & High-Traffic Resilience',
+        },
+        description: {
+          id: 'Bot pratinjau tautan (WhatsApp, Telegram, Discord, crawler) tidak lagi menggelembungkan hitungan klik dasbor, jalur tulis per klik pada penyimpanan KV lama dihapus sepenuhnya, dan dukungan telemetri klik bervolume tinggi kini siap diaktifkan.',
+          en: 'Messaging link-preview bots (WhatsApp, Telegram, Discord, crawlers) no longer inflate dashboard click counts, legacy KV per-click writes are removed, and optional high-volume click telemetry is ready to enable.',
+        },
+      },
+    ],
+  },
   {
     serviceId: 'vz-mail',
     affectedServices: ['vz-mail', 'vz-links'],

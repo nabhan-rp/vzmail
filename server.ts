@@ -118,6 +118,14 @@ import {
   type BlockMatchType,
   type MailBlockRule,
 } from './src/utils/blockReportModel.ts';
+import {
+  SAFE_BROWSING_CACHE_TTL_SECONDS,
+  classifyRedirectVisitor,
+  evaluateShortlinkTargetSafety,
+  validateCustomShortlinkSlug,
+  validateRedirectShortlinkSlug,
+  type SafeBrowsingCacheEntry,
+} from './src/utils/shortlinkGuard.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -174,6 +182,10 @@ const localEphemeralAttachments: Map<string, StoredEphemeralAttachment> = new Ma
 const outboundQuotaCounter: Map<string, { date: string; count: number }> = new Map();
 const localShortlinks: Map<string, ShortlinkRecord> = new Map();
 const localRetiredShortlinks: Map<string, RetiredShortlinkRecord> = new Map();
+const localSafeBrowsingCache: Map<
+  string,
+  { verdict: SafeBrowsingCacheEntry; expiresAtMs: number }
+> = new Map();
 const localMailBlocklists: Map<string, MailBlockRule[]> = new Map();
 const localAbuseReports: Map<string, AbuseReportRecord> = new Map();
 const localReportRateLimit: Map<string, { hourBucket: string; count: number }> = new Map();
@@ -207,6 +219,9 @@ function generateFreshLocalShortlinkSlug(startLength: 6 | 7 = 6): string {
   const lengths = startLength === 6 ? [6, 6, 6, 6, 7, 7, 7, 8, 8] : [7, 7, 7, 8, 8, 8];
   for (const len of lengths) {
     const candidate = generateShortlinkCode(len);
+    if (!validateCustomShortlinkSlug(candidate).ok) {
+      continue;
+    }
     if (!localShortlinks.has(candidate) && !localRetiredShortlinks.has(candidate)) {
       return candidate;
     }
@@ -829,6 +844,8 @@ async function startServer() {
         turnstileHostnamesConfigured: Boolean(
           (process.env.TURNSTILE_HOSTNAMES || '').trim()
         ),
+        safeBrowsingProtected: Boolean((process.env.SAFE_BROWSING_API_KEY || '').trim()),
+        analyticsEngineBound: false,
         vzEcosystemApiKeyConfigured: Boolean(
           (process.env.VZ_ECOSYSTEM_API_KEY || '').trim() ||
             (process.env.VZ_ECOSYSTEM_API_KEYS || '').trim()
@@ -840,6 +857,8 @@ async function startServer() {
         cpuLimitMs: 30_000,
         edgeCacheEnabled: false,
         shortlinkEdgeCacheTtlSeconds: 300,
+        shortlinkNegativeCacheTtlSeconds: 60,
+        shortlinkKvReadCacheTtlSeconds: 3600,
         bioEdgeCacheTtlSeconds: 60,
         cronMaintenanceEnabled: false,
         maxEmailBodyChars: MAX_EMAIL_BODY_CHARS,
@@ -1795,19 +1814,43 @@ async function startServer() {
       }
     }
 
-    const rawTarget = String(req.body?.targetUrl || '').trim();
-    const withProtocol = /^https?:\/\//i.test(rawTarget) ? rawTarget : `https://${rawTarget}`;
-    const safeTarget = sanitizeExternalUrl(withProtocol, {
-      allowMailto: false,
-      blockPrivateHosts: true,
-    });
-    if (!safeTarget) {
+    const targetSafety = await evaluateShortlinkTargetSafety(
+      String(req.body?.targetUrl || ''),
+      {
+        primaryDomain: 'imy.li',
+        linksDomain: 'links.vz.gay',
+        safeBrowsingApiKey: (process.env.SAFE_BROWSING_API_KEY || '').trim(),
+        readSafeBrowsingCache: async (hashKey) => {
+          const hit = localSafeBrowsingCache.get(hashKey);
+          if (!hit) return null;
+          if (hit.expiresAtMs <= Date.now()) {
+            localSafeBrowsingCache.delete(hashKey);
+            return null;
+          }
+          return hit.verdict;
+        },
+        writeSafeBrowsingCache: (hashKey, verdict) => {
+          if (localSafeBrowsingCache.size >= 500) {
+            const oldest = localSafeBrowsingCache.keys().next().value;
+            if (typeof oldest === 'string') localSafeBrowsingCache.delete(oldest);
+          }
+          localSafeBrowsingCache.set(hashKey, {
+            verdict,
+            expiresAtMs: Date.now() + SAFE_BROWSING_CACHE_TTL_SECONDS * 1000,
+          });
+        },
+      }
+    );
+    if (!targetSafety.ok || !targetSafety.safeTarget) {
       res.status(400).json({
         ok: false,
-        error: 'URL tujuan tidak valid atau diblokir. Gunakan alamat https:// publik yang sah.',
+        error:
+          targetSafety.error ||
+          'URL tujuan tidak valid atau diblokir. Gunakan alamat https:// publik yang sah.',
       });
       return;
     }
+    const safeTarget = targetSafety.safeTarget;
 
     const rawCustom = String(req.body?.customSlug ?? req.body?.slug ?? '').trim();
     let finalSlug = '';
@@ -1815,15 +1858,15 @@ async function startServer() {
     let reclaimedRetiredSlug = false;
 
     if (rawCustom) {
-      const cleanCustom = sanitizeShortlinkSlugInput(rawCustom);
-      if (!cleanCustom) {
+      const customSlugCheck = validateCustomShortlinkSlug(rawCustom);
+      if (!customSlugCheck.ok) {
         res.status(400).json({
           ok: false,
-          error:
-            'Custom slug harus 2–48 karakter (huruf kecil, angka, tanda hubung) dan bukan kata sistem.',
+          error: customSlugCheck.error,
         });
         return;
       }
+      const cleanCustom = customSlugCheck.slug;
       const retired = localRetiredShortlinks.get(cleanCustom) || null;
       if (
         localShortlinks.has(cleanCustom) ||
@@ -1898,15 +1941,15 @@ async function startServer() {
     let finalSlug = oldSlug;
 
     if (isSlugChanging) {
-      const cleanNextSlug = sanitizeShortlinkSlugInput(rawNextSlug);
-      if (!cleanNextSlug) {
+      const nextSlugCheck = validateCustomShortlinkSlug(rawNextSlug);
+      if (!nextSlugCheck.ok) {
         res.status(400).json({
           ok: false,
-          error:
-            'Slug baru harus 2–48 karakter (huruf kecil, angka, tanda hubung) dan bukan kata sistem.',
+          error: nextSlugCheck.error,
         });
         return;
       }
+      const cleanNextSlug = nextSlugCheck.slug;
       if (cleanNextSlug !== oldSlug) {
         const retired = localRetiredShortlinks.get(cleanNextSlug) || null;
         if (
@@ -1923,19 +1966,43 @@ async function startServer() {
       finalSlug = cleanNextSlug;
     }
 
-    const rawTarget = String(req.body?.targetUrl ?? existing.targetUrl).trim();
-    const withProtocol = /^https?:\/\//i.test(rawTarget) ? rawTarget : `https://${rawTarget}`;
-    const safeTarget = sanitizeExternalUrl(withProtocol, {
-      allowMailto: false,
-      blockPrivateHosts: true,
-    });
-    if (!safeTarget) {
+    const targetSafety = await evaluateShortlinkTargetSafety(
+      String(req.body?.targetUrl ?? existing.targetUrl),
+      {
+        primaryDomain: 'imy.li',
+        linksDomain: 'links.vz.gay',
+        safeBrowsingApiKey: (process.env.SAFE_BROWSING_API_KEY || '').trim(),
+        readSafeBrowsingCache: async (hashKey) => {
+          const hit = localSafeBrowsingCache.get(hashKey);
+          if (!hit) return null;
+          if (hit.expiresAtMs <= Date.now()) {
+            localSafeBrowsingCache.delete(hashKey);
+            return null;
+          }
+          return hit.verdict;
+        },
+        writeSafeBrowsingCache: (hashKey, verdict) => {
+          if (localSafeBrowsingCache.size >= 500) {
+            const oldest = localSafeBrowsingCache.keys().next().value;
+            if (typeof oldest === 'string') localSafeBrowsingCache.delete(oldest);
+          }
+          localSafeBrowsingCache.set(hashKey, {
+            verdict,
+            expiresAtMs: Date.now() + SAFE_BROWSING_CACHE_TTL_SECONDS * 1000,
+          });
+        },
+      }
+    );
+    if (!targetSafety.ok || !targetSafety.safeTarget) {
       res.status(400).json({
         ok: false,
-        error: 'URL tujuan tidak valid atau diblokir. Gunakan alamat https:// publik yang sah.',
+        error:
+          targetSafety.error ||
+          'URL tujuan tidak valid atau diblokir. Gunakan alamat https:// publik yang sah.',
       });
       return;
     }
+    const safeTarget = targetSafety.safeTarget;
 
     const nextTitle =
       req.body?.title !== undefined
@@ -2115,16 +2182,25 @@ async function startServer() {
 
     if (item.itemType === 'shortlink') {
       const rawPayload = item.payload as Partial<ShortlinkRecord>;
-      const safeTarget = sanitizeExternalUrl(String(rawPayload.targetUrl || ''), {
-        allowMailto: false,
-        blockPrivateHosts: true,
-      });
-      if (!safeTarget) {
+      const targetSafety = await evaluateShortlinkTargetSafety(
+        String(rawPayload.targetUrl || ''),
+        {
+          primaryDomain: 'imy.li',
+          linksDomain: 'links.vz.gay',
+          safeBrowsingApiKey: (process.env.SAFE_BROWSING_API_KEY || '').trim(),
+        }
+      );
+      if (!targetSafety.ok || !targetSafety.safeTarget) {
         localRecycleBin.delete(id);
-        res.status(400).json({ ok: false, error: 'URL shortlink tidak valid.' });
+        res.status(400).json({
+          ok: false,
+          error: targetSafety.error || 'URL shortlink tidak valid.',
+        });
         return;
       }
-      const candidateSlug = sanitizeShortlinkSlugInput(String(rawPayload.slug || ''));
+      const safeTarget = targetSafety.safeTarget;
+      const restoredSlugCheck = validateCustomShortlinkSlug(String(rawPayload.slug || ''));
+      const candidateSlug = restoredSlugCheck.ok ? restoredSlugCheck.slug : null;
       let targetSlug = candidateSlug || generateFreshLocalShortlinkSlug(6);
       let replacedSlugDueToConflict = !candidateSlug;
       if (candidateSlug) {
@@ -2969,16 +3045,25 @@ async function startServer() {
 
   app.get('/s/:slug', (req, res) => {
     const rawSlug = String(req.params.slug || '');
-    const slug = sanitizeSlug(rawSlug);
-    const record = localShortlinks.get(slug);
+    const slug = validateRedirectShortlinkSlug(rawSlug);
+    const record = slug ? localShortlinks.get(slug) : undefined;
     if (record) {
       const safeTarget = sanitizeExternalUrl(record.targetUrl, {
         allowMailto: false,
         blockPrivateHosts: true,
       });
       if (safeTarget) {
-        record.clicks += 1;
-        record.lastClickedAt = new Date().toISOString();
+        const visitor = classifyRedirectVisitor({
+          userAgent: req.get('user-agent'),
+          purpose: req.get('purpose'),
+          secPurpose: req.get('sec-purpose'),
+          xPurpose: req.get('x-purpose'),
+          xMoz: req.get('x-moz'),
+        });
+        if (!visitor.isBot) {
+          record.clicks += 1;
+          record.lastClickedAt = new Date().toISOString();
+        }
         res.setHeader('Cache-Control', 'no-store, max-age=0');
         res.redirect(302, safeTarget);
         return;
@@ -2993,7 +3078,7 @@ async function startServer() {
       next();
       return;
     }
-    const slug = sanitizeSlug(candidate);
+    const slug = validateRedirectShortlinkSlug(candidate);
     const record = slug ? localShortlinks.get(slug) : undefined;
     if (record) {
       const safeTarget = sanitizeExternalUrl(record.targetUrl, {
@@ -3001,8 +3086,17 @@ async function startServer() {
         blockPrivateHosts: true,
       });
       if (safeTarget) {
-        record.clicks += 1;
-        record.lastClickedAt = new Date().toISOString();
+        const visitor = classifyRedirectVisitor({
+          userAgent: req.get('user-agent'),
+          purpose: req.get('purpose'),
+          secPurpose: req.get('sec-purpose'),
+          xPurpose: req.get('x-purpose'),
+          xMoz: req.get('x-moz'),
+        });
+        if (!visitor.isBot) {
+          record.clicks += 1;
+          record.lastClickedAt = new Date().toISOString();
+        }
         res.setHeader('Cache-Control', 'no-store, max-age=0');
         res.redirect(302, safeTarget);
         return;
