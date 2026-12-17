@@ -12,7 +12,12 @@ import {
 import {
   sanitizeExternalLinksArray,
   type MailExternalLink,
+  type OutboundEmailFormat,
 } from './mailExternalLinks';
+import {
+  sanitizeEmailHtml,
+  type EmailEditorMode,
+} from './emailHtmlEngine';
 
 export type MailFolder =
   | 'inbox'
@@ -61,6 +66,12 @@ export interface LocalMailMessage {
   dotNormalized: boolean;
   subject: string;
   bodyText: string;
+  /** Optional sanitized HTML representation (sent HTML preview or received HTML email) */
+  bodyHtml?: string;
+  /** Remembered delivery format for sent mail / saved drafts */
+  outboundFormat?: OutboundEmailFormat;
+  /** Remembered authoring mode when saved as a draft */
+  editorMode?: EmailEditorMode;
   timestamp: string; // ISO 8601
   read: boolean;
   starred: boolean;
@@ -689,6 +700,7 @@ export function normalizeInboundPacketToLocalMessage(
     toAddress: string;
     subject: string;
     bodyText: string;
+    bodyHtml?: string;
     receivedAt: string;
     ephemeralQueueReceipt?: string;
     attachments?: Array<{
@@ -743,6 +755,7 @@ export function normalizeInboundPacketToLocalMessage(
     dotNormalized: resolved.dotCount > 0,
     subject: packet.subject || '(Tanpa Subjek)',
     bodyText: packet.bodyText,
+    ...(packet.bodyHtml ? { bodyHtml: sanitizeEmailHtml(packet.bodyHtml).html } : {}),
     timestamp: packet.receivedAt || new Date().toISOString(),
     read: false,
     starred: false,

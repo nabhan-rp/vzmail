@@ -25,6 +25,10 @@ import {
   type MailExternalLink,
 } from './src/utils/mailExternalLinks.ts';
 import {
+  htmlToPlainText,
+  sanitizeEmailHtml,
+} from './src/utils/emailHtmlEngine.ts';
+import {
   AVATAR_RAW_UPLOAD_MAX_BYTES,
   BIO_DELETE_COOLDOWN_MS,
   MAIL_ATTACHMENT_MAX_COUNT,
@@ -151,6 +155,7 @@ interface EphemeralMailPacket {
   dotNormalized: boolean;
   subject: string;
   bodyText: string;
+  bodyHtml?: string;
   receivedAt: string;
   expiresAt: string;
   attachments?: EphemeralPacketAttachment[];
@@ -1411,9 +1416,15 @@ async function startServer() {
     const subject =
       stripHeaderInjection(String(req.body?.subject || '(Tanpa Subjek)'), 250) ||
       '(Tanpa Subjek)';
-    const bodyText = String(req.body?.bodyText || '')
-      .trim()
-      .slice(0, MAX_EMAIL_BODY_CHARS);
+    const rawBodyHtml =
+      typeof req.body?.bodyHtml === 'string'
+        ? req.body.bodyHtml.slice(0, MAX_EMAIL_BODY_CHARS)
+        : '';
+    const sanitizedBodyHtml = rawBodyHtml ? sanitizeEmailHtml(rawBodyHtml).html : '';
+    const bodyText = (
+      String(req.body?.bodyText || '').trim() ||
+      (sanitizedBodyHtml ? htmlToPlainText(sanitizedBodyHtml) : '')
+    ).slice(0, MAX_EMAIL_BODY_CHARS);
 
     if (!isValidEmailAddress(toAddress)) {
       res.status(400).json({
@@ -1423,7 +1434,7 @@ async function startServer() {
       return;
     }
 
-    if (!bodyText) {
+    if (!bodyText && !sanitizedBodyHtml) {
       res.status(400).json({
         ok: false,
         error: 'Isi pesan email tidak boleh kosong.',
@@ -1495,7 +1506,8 @@ async function startServer() {
     const renderedOutbound = buildOutboundEmailPayload(
       bodyText,
       safeExternalLinks,
-      outboundFormat
+      outboundFormat,
+      sanitizedBodyHtml || undefined
     );
 
     const rfcMessageId = `<${generateSecureId('out')}@imy.li>`;
@@ -1539,7 +1551,8 @@ async function startServer() {
         plusTag: resolvedRecipient.plusTag,
         dotNormalized: resolvedRecipient.dotCount > 0,
         subject,
-        bodyText,
+        bodyText: renderedOutbound.textContent || bodyText,
+        ...(renderedOutbound.htmlContent ? { bodyHtml: renderedOutbound.htmlContent } : {}),
         receivedAt: now.toISOString(),
         expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
         attachments: recipientAttachments,
@@ -1570,6 +1583,7 @@ async function startServer() {
       r2AttachmentsPurged: loadedLocalAttachments.length,
       externalLinksCount: safeExternalLinks.length,
       htmlLength: renderedOutbound.htmlContent?.length ?? 0,
+      renderedHtml: renderedOutbound.htmlContent || null,
       quota: {
         usedToday: currentCount + 1,
         dailyLimit: DAILY_OUTBOUND_LIMIT,

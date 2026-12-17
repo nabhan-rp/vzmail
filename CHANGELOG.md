@@ -6,13 +6,15 @@ Format ini mengikuti prinsip [Keep a Changelog](https://keepachangelog.com/en/1.
 
 ---
 
-## VZ Links (`imy.li`) — `v0.9.9-dev` (2026-12-16)
+## VZ Mail & VZ Links — `v0.9.9-dev` (2026-12-17)
 
 **Tahap:** Pengembangan (`dev`)  
-**Domain:** `imy.li` · `links.vz.gay`  
-**Tonggak:** Filter Keamanan URL, Anti-404 Bot Cache & Analitik Klik Bebas `KV.put()`
+**Domain:** `mail.vz.gay` · `links.vz.gay` · `imy.li` · `*.imy.li`  
+**Tonggak:** Komposer Rich Text/Markdown/HTML + Pratinjau Terkirim VZ Mail & Filter Keamanan URL `imy.li`
 
 ### Added & Hardened
+- **Komposer Multi-Mode VZ Mail (`Rich Text` Bawaan, `Markdown`, `Kode HTML`, & `Pratinjau`):** Menambahkan editor visual WYSIWYG sebagai mode bawaan saat membuka Pesan Baru (tebal, miring, garis bawah, coret, judul H1/H2, daftar, kutipan, garis pemisah, perataan, warna teks, sisip tautan & gambar), tab **Markdown (`.md`)** dengan konversi dua arah, editor **Kode HTML** (*write as code*), serta **Pratinjau** terisolasi (Desktop/Ponsel + lihat/salin kode final) yang terhubung penuh ke format pengiriman **HTML Minimalis**, **Plain-Text**, dan **HTML Kartu**.
+- **Sanitasi HTML Email Berlapis (Klien & Server) + Pratinjau Terkirim Lokal & `.eml` Multipart:** Menambahkan sanitizer HTML email-safe tanpa dependensi DOM di klien, Cloudflare Worker, dan server lokal untuk membuang `<script>`, `<iframe>`, atribut `on*`, CSS berbahaya, serta URL tidak aman sebelum pengiriman atau penyimpanan. Email yang dikirim maupun diterima dalam format HTML kini tampil di **Terkirim Lokal** & pembaca pesan menggunakan `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox">` lengkap dengan pengalih **Tampilan HTML**, **Teks Polos**, dan **Kode HTML** (plus salin kode) serta ekspor `.eml` `multipart/alternative`.
 - **Anti-Phishing Terpadu 3 Lapis (Sinkron `domainRules.ts` VZ Builder + Zona Resmi PANDI `.id`):** Menyinkronkan katalog blokir bank/fintech/pinjol/kripto, merek teknologi & e-commerce, kementerian/lembaga RI, tokoh publik, proyek ekosistem VZ, pola pancingan phishing, serta judol/konten dewasa ke custom slug `imy.li/<slug>`, subdomain bio/handle `*.imy.li`, dan URL tujuan (`targetUrl`). Dilengkapi *allowlist* zona institusi resmi PANDI (`.go.id`, `.mil.id`, `.desa.id`, `.ac.id`, `.sch.id`, `.ponpes.id`, `.kop.id`, `.net.id`) & domain resmi terverifikasi untuk mencegah *false positive*, anti-loop `imy.li`, serta pengecekan opsional Google Safe Browsing API v4 (timeout 2,5 detik + cache edge 10 menit).
 - **Pre-Filter Path Bot Scanner, Negative Cache 404 & KV `cacheTtl` 1 Jam:** Menolak path scanner bot umum (`/wp-admin`, `/phpmyadmin`, `/xmlrpc`, dll.) serta format slug tidak sah sebelum menyentuh D1/KV, menambahkan *negative cache* 404 (60 detik edge / 15 detik isolate dengan invalidasi otomatis saat slug dibuat), dan menyetel `cacheTtl: 3600` pada fallback `LINKS_KV.get()`.
 - **Analitik Klik Bebas `KV.put()`, Filter Bot Pratinjau & Opsi Workers Analytics Engine:** Menghapus total `KV.put()` pada alur klik (dengan promosi otomatis 1× shortlink KV lama ke D1), menyaring bot pratinjau pesan (WhatsApp, Telegram, Discord, crawler, prefetch) agar tidak menggelembungkan hitungan klik D1, dan menambahkan dukungan non-blocking opsional `LINKS_ANALYTICS` (Cloudflare Workers Analytics Engine).

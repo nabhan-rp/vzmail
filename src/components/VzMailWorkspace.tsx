@@ -110,6 +110,7 @@ import {
   type MailBlockRule,
 } from '../utils/blockReportModel';
 import { MailExternalLinksView } from './MailExternalLinksView';
+import { MailHtmlMessageViewer } from './MailHtmlMessageViewer';
 import {
   MailFloatingComposer,
   type ComposeFeedbackState,
@@ -119,6 +120,13 @@ import {
 import type { ActiveHostView } from './MailLinksTopBar';
 import { MailSearchGroundingDrawer } from './MailSearchGroundingDrawer';
 import { MailQrModal } from './QrCodeModal';
+import {
+  htmlToPlainText,
+  plainTextToEmailHtmlFragment,
+  sanitizeEmailHtml,
+  type EmailEditorMode,
+} from '../utils/emailHtmlEngine';
+import { buildOutboundEmailPayload } from '../utils/mailExternalLinks';
 
 interface VzMailWorkspaceProps {
   lang: Language;
@@ -144,6 +152,7 @@ interface EphemeralEdgePacket {
   dotNormalized: boolean;
   subject: string;
   bodyText: string;
+  bodyHtml?: string;
   receivedAt: string;
   attachments?: MailAttachment[];
   externalLinks?: MailExternalLink[];
@@ -368,6 +377,10 @@ export function VzMailWorkspace({
   const [composeFromAlias, setComposeFromAlias] = useState(primaryEmail);
   const [composeSubject, setComposeSubject] = useState('');
   const [composeBody, setComposeBody] = useState('');
+  const [composeBodyHtml, setComposeBodyHtml] = useState('');
+  const [composeEditorMode, setComposeEditorMode] =
+    useState<EmailEditorMode>('richtext');
+  const [editorHydrateRevision, setEditorHydrateRevision] = useState(0);
   const [composeOutboundFormat, setComposeOutboundFormat] =
     useState<OutboundEmailFormat>(() => readPreferredOutboundFormat(user));
   const [composeAttachments, setComposeAttachments] = useState<PendingComposeAttachment[]>([]);
@@ -1176,6 +1189,9 @@ export function VzMailWorkspace({
     setComposeTo('');
     setComposeSubject('');
     setComposeBody('');
+    setComposeBodyHtml('');
+    setComposeEditorMode('richtext');
+    setEditorHydrateRevision((v) => v + 1);
     setComposeAttachments([]);
     setComposeExternalLinks([]);
     setOversizedFiles([]);
@@ -1190,12 +1206,17 @@ export function VzMailWorkspace({
         setComposeFromAlias(primaryEmail);
         setComposeTo(prefill.to || '');
         setComposeSubject(prefill.subject || '');
-        setComposeBody(prefill.body || '');
+        const nextBody = prefill.body || '';
+        setComposeBody(nextBody);
+        setComposeBodyHtml(nextBody ? plainTextToEmailHtmlFragment(nextBody) : '');
+        setComposeEditorMode('richtext');
+        setEditorHydrateRevision((v) => v + 1);
         setComposeAttachments([]);
         setComposeExternalLinks([]);
         setOversizedFiles([]);
       } else if (composeMode === 'closed') {
         setComposeFromAlias(primaryEmail);
+        setEditorHydrateRevision((v) => v + 1);
       }
       setComposeFeedback({ kind: 'idle', message: '' });
       setComposeMode('floating');
@@ -1212,7 +1233,23 @@ export function VzMailWorkspace({
       setComposeSubject(
         draft.subject === '(Draf Belum Berjudul)' ? '' : draft.subject
       );
-      setComposeBody(draft.bodyText === '(Draf kosong)' ? '' : draft.bodyText);
+      const cleanDraftText = draft.bodyText === '(Draf kosong)' ? '' : draft.bodyText;
+      setComposeBody(cleanDraftText);
+      const restoredHtml = draft.bodyHtml
+        ? sanitizeEmailHtml(draft.bodyHtml).html
+        : cleanDraftText
+          ? plainTextToEmailHtmlFragment(cleanDraftText)
+          : '';
+      setComposeBodyHtml(restoredHtml);
+      if (draft.outboundFormat) {
+        setComposeOutboundFormat(draft.outboundFormat);
+      }
+      setComposeEditorMode(
+        draft.editorMode && draft.editorMode !== 'preview'
+          ? draft.editorMode
+          : 'richtext'
+      );
+      setEditorHydrateRevision((v) => v + 1);
       setComposeAttachments(
         (draft.attachments || []).map((att) => ({
           id: att.id,
@@ -1357,6 +1394,8 @@ export function VzMailWorkspace({
     to: string;
     subject: string;
     body: string;
+    bodyHtml?: string;
+    outboundFormat?: OutboundEmailFormat;
     attachments: PendingComposeAttachment[];
     externalLinks: MailExternalLink[];
     draftIdToDelete?: string | null;
@@ -1364,8 +1403,13 @@ export function VzMailWorkspace({
   }): Promise<boolean> => {
     const cleanTo = params.to.trim();
     const cleanSubject = params.subject.trim() || '(Tanpa Subjek)';
-    const cleanBody = params.body.trim();
+    const sanitizedBodyHtml = params.bodyHtml
+      ? sanitizeEmailHtml(params.bodyHtml).html
+      : '';
+    const cleanBody =
+      params.body.trim() || (sanitizedBodyHtml ? htmlToPlainText(sanitizedBodyHtml) : '');
     const cleanFrom = params.fromAlias || primaryEmail;
+    const effectiveFormat = params.outboundFormat || composeOutboundFormat;
 
     if (!cleanTo || !cleanTo.includes('@') || cleanTo === `draft@${domain}`) {
       const msg =
@@ -1380,7 +1424,7 @@ export function VzMailWorkspace({
       return false;
     }
 
-    if (!cleanBody || cleanBody === '(Draf kosong)') {
+    if ((!cleanBody || cleanBody === '(Draf kosong)') && !sanitizedBodyHtml) {
       const msg =
         lang === 'id'
           ? 'Isi pesan masih kosong. Tulis pesan sebelum mengirim.'
@@ -1507,7 +1551,8 @@ export function VzMailWorkspace({
           toAddress: cleanTo,
           subject: cleanSubject,
           bodyText: cleanBody,
-          format: composeOutboundFormat,
+          ...(sanitizedBodyHtml ? { bodyHtml: sanitizedBodyHtml } : {}),
+          format: effectiveFormat,
           attachments: uploadedMeta,
           externalLinks: params.externalLinks,
         }),
@@ -1522,6 +1567,7 @@ export function VzMailWorkspace({
         dispatchedVia?: string;
         liveEmailDispatched?: boolean;
         routedToImyQueue?: boolean;
+        renderedHtml?: string | null;
         quota?: { usedToday: number; dailyLimit: number };
       } | null;
 
@@ -1543,6 +1589,17 @@ export function VzMailWorkspace({
         enqueueLocalFallbackPacket(data.loopbackPacket);
       }
 
+      const localRenderedOutbound = buildOutboundEmailPayload(
+        cleanBody,
+        params.externalLinks,
+        effectiveFormat,
+        sanitizedBodyHtml || undefined
+      );
+      const finalSentHtml =
+        effectiveFormat === 'plain_text'
+          ? undefined
+          : data.renderedHtml || localRenderedOutbound.htmlContent || undefined;
+
       const newLocalSent: LocalMailMessage = {
         id: generateSecureId('msg-sent'),
         rfcMessageId:
@@ -1563,7 +1620,9 @@ export function VzMailWorkspace({
         plusTag: null,
         dotNormalized: false,
         subject: cleanSubject,
-        bodyText: cleanBody,
+        bodyText: localRenderedOutbound.textContent || cleanBody,
+        ...(finalSentHtml ? { bodyHtml: finalSentHtml } : {}),
+        outboundFormat: effectiveFormat,
         timestamp: new Date().toISOString(),
         read: true,
         starred: false,
@@ -1636,6 +1695,8 @@ export function VzMailWorkspace({
         to: composeTo,
         subject: composeSubject,
         body: composeBody,
+        bodyHtml: composeBodyHtml,
+        outboundFormat: composeOutboundFormat,
         attachments: composeAttachments,
         externalLinks: composeExternalLinks,
         draftIdToDelete: editingDraftId,
@@ -1665,6 +1726,8 @@ export function VzMailWorkspace({
         subject:
           draft.subject === '(Draf Belum Berjudul)' ? '' : draft.subject,
         body: draft.bodyText === '(Draf kosong)' ? '' : draft.bodyText,
+        bodyHtml: draft.bodyHtml,
+        outboundFormat: draft.outboundFormat || composeOutboundFormat,
         attachments: draftAtts,
         externalLinks: draft.externalLinks || [],
         draftIdToDelete: draft.id,
@@ -1698,6 +1761,9 @@ export function VzMailWorkspace({
       }
 
       const draftId = editingDraftId || generateSecureId('msg-draft');
+      const safeDraftHtml = composeBodyHtml
+        ? sanitizeEmailHtml(composeBodyHtml).html
+        : '';
       const draftMsg: LocalMailMessage = {
         id: draftId,
         rfcMessageId: `<${draftId}@${domain}>`,
@@ -1717,7 +1783,10 @@ export function VzMailWorkspace({
         plusTag: null,
         dotNormalized: false,
         subject: composeSubject.trim() || '(Draf Belum Berjudul)',
-        bodyText: composeBody.trim() || '(Draf kosong)',
+        bodyText: composeBody.trim() || (safeDraftHtml ? htmlToPlainText(safeDraftHtml) : '(Draf kosong)'),
+        ...(safeDraftHtml ? { bodyHtml: safeDraftHtml } : {}),
+        outboundFormat: composeOutboundFormat,
+        editorMode: composeEditorMode === 'preview' ? 'richtext' : composeEditorMode,
         timestamp: new Date().toISOString(),
         read: true,
         starred: false,
@@ -3204,10 +3273,15 @@ export function VzMailWorkspace({
                                 </button>
                               </div>
 
-                              {/* Message Body */}
-                              <div className="text-xs sm:text-sm whitespace-pre-line leading-relaxed">
-                                {msg.bodyText}
-                              </div>
+                              {/* Message Body (Isolated HTML Preview + Plain Text + HTML Code toggle when HTML exists) */}
+                              <MailHtmlMessageViewer
+                                messageId={msg.id}
+                                bodyText={msg.bodyText}
+                                bodyHtml={msg.bodyHtml}
+                                lang={lang}
+                                invertedBubble={isOutbound}
+                                compact
+                              />
 
                               {/* Inline Direct Media (Imgur / Direct Images) & External File Links (VZ Files / Drive) */}
                               <MailExternalLinksView
@@ -3794,9 +3868,12 @@ export function VzMailWorkspace({
                     </div>
                   </div>
 
-                  <div className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed max-w-[70ch]">
-                    {activeClassicMessage.bodyText}
-                  </div>
+                  <MailHtmlMessageViewer
+                    messageId={activeClassicMessage.id}
+                    bodyText={activeClassicMessage.bodyText}
+                    bodyHtml={activeClassicMessage.bodyHtml}
+                    lang={lang}
+                  />
 
                   {/* Inline Direct Media (Imgur / Direct Images) & External Cloud/VZ Files Cards */}
                   <div className="max-w-2xl">
@@ -3925,7 +4002,14 @@ export function VzMailWorkspace({
         subject={composeSubject}
         onChangeSubject={setComposeSubject}
         body={composeBody}
-        onChangeBody={setComposeBody}
+        bodyHtml={composeBodyHtml}
+        onChangeBodyContent={({ bodyText: nextText, bodyHtml: nextHtml }) => {
+          setComposeBody(nextText);
+          setComposeBodyHtml(nextHtml);
+        }}
+        editorMode={composeEditorMode}
+        onChangeEditorMode={setComposeEditorMode}
+        editorHydrateRevision={editorHydrateRevision}
         attachments={composeAttachments}
         onAddFiles={handleAddComposeFiles}
         onRemoveAttachment={handleRemoveComposeAttachment}

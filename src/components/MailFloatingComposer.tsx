@@ -36,6 +36,8 @@ import {
   type OutboundEmailFormat,
 } from '../utils/mailExternalLinks';
 import type { VzFilesUploadProgress } from '../utils/vzFilesUploader';
+import type { EmailEditorMode } from '../utils/emailHtmlEngine';
+import { MailRichEditorBody } from './MailRichEditorBody';
 
 export type ComposeWindowMode = 'closed' | 'floating' | 'minimized' | 'fullscreen';
 
@@ -73,7 +75,11 @@ interface MailFloatingComposerProps {
   subject: string;
   onChangeSubject: (val: string) => void;
   body: string;
-  onChangeBody: (val: string) => void;
+  bodyHtml: string;
+  onChangeBodyContent: (next: { bodyText: string; bodyHtml: string }) => void;
+  editorMode: EmailEditorMode;
+  onChangeEditorMode: (mode: EmailEditorMode) => void;
+  editorHydrateRevision: number;
   attachments: PendingComposeAttachment[];
   onAddFiles: (files: FileList | File[]) => void;
   onRemoveAttachment: (id: string) => void;
@@ -122,7 +128,11 @@ export function MailFloatingComposer({
   subject,
   onChangeSubject,
   body,
-  onChangeBody,
+  bodyHtml,
+  onChangeBodyContent,
+  editorMode,
+  onChangeEditorMode,
+  editorHydrateRevision,
   attachments,
   onAddFiles,
   onRemoveAttachment,
@@ -507,20 +517,22 @@ export function MailFloatingComposer({
             />
           </div>
 
-          {/* Message Body */}
-          <textarea
-            id="vz-compose-body"
-            rows={isFullscreen ? 12 : 7}
-            required
+          {/* Multi-Mode Message Editor (Rich Text WYSIWYG default, Markdown, HTML Code, Preview) */}
+          <MailRichEditorBody
+            lang={lang}
+            editorMode={editorMode}
+            onChangeEditorMode={onChangeEditorMode}
+            bodyText={body}
+            bodyHtml={bodyHtml}
+            onChangeContent={onChangeBodyContent}
+            hydrateRevision={editorHydrateRevision}
+            outboundFormat={outboundFormat}
+            externalLinks={externalLinks}
+            subject={subject}
+            fromAddress={fromAlias || primaryEmail}
+            toAddress={to}
+            isFullscreen={isFullscreen}
             disabled={sending}
-            value={body}
-            onChange={(e) => onChangeBody(e.target.value)}
-            placeholder={
-              lang === 'id'
-                ? 'Tulis isi pesan Anda di sini... Seret file (<=10 MB ke R2, atau >10 MB langsung ke VZ Files) atau sisipkan tautan Google Drive / Imgur.'
-                : 'Write your message here... Drag & drop files (<=10 MB via R2, or >10 MB via VZ Files) or insert Google Drive / Imgur links.'
-            }
-            className="w-full min-h-[140px] flex-1 px-2.5 py-2 text-xs sm:text-sm bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] rounded-lg text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-600 resize-y leading-relaxed"
           />
 
           {/* Smart >10 MB Action Banner — Offers instant upload to VZ Files (https://files.vz.gay) */}

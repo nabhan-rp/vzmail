@@ -52,6 +52,10 @@ import {
   type OutboundEmailFormat,
 } from '../src/utils/mailExternalLinks.ts';
 import {
+  htmlToPlainText,
+  sanitizeEmailHtml,
+} from '../src/utils/emailHtmlEngine.ts';
+import {
   AVATAR_MAX_BYTES,
   AVATAR_RAW_UPLOAD_MAX_BYTES,
   BIO_DELETE_COOLDOWN_MS,
@@ -581,6 +585,7 @@ export interface EphemeralMailPacket {
   dotNormalized: boolean;
   subject: string;
   bodyText: string;
+  bodyHtml?: string;
   receivedAt: string;
   expiresAt: string;
   attachments?: EphemeralPacketAttachment[];
@@ -5315,6 +5320,7 @@ async function handleApiRequest(
       toAddress?: string;
       subject?: string;
       bodyText?: string;
+      bodyHtml?: string;
       format?: OutboundEmailFormat;
       attachments?: Array<{
         id?: string;
@@ -5353,9 +5359,15 @@ async function handleApiRequest(
     const subject =
       stripHeaderInjection(String(parsed.data.subject || '(Tanpa Subjek)'), 250) ||
       '(Tanpa Subjek)';
-    const bodyText = String(parsed.data.bodyText || '')
-      .trim()
-      .slice(0, MAX_EMAIL_BODY_CHARS);
+    const rawBodyHtml =
+      typeof parsed.data.bodyHtml === 'string'
+        ? parsed.data.bodyHtml.slice(0, MAX_EMAIL_BODY_CHARS)
+        : '';
+    const sanitizedBodyHtml = rawBodyHtml ? sanitizeEmailHtml(rawBodyHtml).html : '';
+    const bodyText = (
+      String(parsed.data.bodyText || '').trim() ||
+      (sanitizedBodyHtml ? htmlToPlainText(sanitizedBodyHtml) : '')
+    ).slice(0, MAX_EMAIL_BODY_CHARS);
 
     if (!isValidEmailAddress(toAddress)) {
       return jsonResponse(
@@ -5364,7 +5376,7 @@ async function handleApiRequest(
       );
     }
 
-    if (!bodyText) {
+    if (!bodyText && !sanitizedBodyHtml) {
       return jsonResponse(
         { ok: false, error: 'Isi pesan email tidak boleh kosong.' },
         400
@@ -5454,7 +5466,8 @@ async function handleApiRequest(
     const renderedOutbound = buildOutboundEmailPayload(
       bodyText,
       safeExternalLinks,
-      outboundFormat
+      outboundFormat,
+      sanitizedBodyHtml || undefined
     );
 
     const safeFromDisplayName = sanitizeDisplayName(
@@ -5585,7 +5598,8 @@ async function handleApiRequest(
         plusTag: resolvedRecipient.plusTag,
         dotNormalized: resolvedRecipient.dotCount > 0,
         subject,
-        bodyText,
+        bodyText: renderedOutbound.textContent || bodyText,
+        ...(renderedOutbound.htmlContent ? { bodyHtml: renderedOutbound.htmlContent } : {}),
         receivedAt: now.toISOString(),
         expiresAt: new Date(now.getTime() + TRANSIT_TTL_SECONDS * 1000).toISOString(),
         attachments: recipientAttachments,
@@ -5625,6 +5639,7 @@ async function handleApiRequest(
       dispatchedVia,
       formatUsed: renderedOutbound.format,
       htmlLength: renderedOutbound.htmlContent?.length ?? 0,
+      renderedHtml: renderedOutbound.htmlContent || null,
       rfcMessageId,
       sentAt: new Date().toISOString(),
       serverStoredCopy: false,

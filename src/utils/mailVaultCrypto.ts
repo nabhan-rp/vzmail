@@ -6,8 +6,10 @@ import type {
 } from './localMailDb';
 import {
   sanitizeExternalLinksArray,
+  normalizeOutboundEmailFormat,
   type MailExternalLink,
 } from './mailExternalLinks';
+import { sanitizeEmailHtml } from './emailHtmlEngine';
 import {
   DEFAULT_SUPPORTED_DOMAINS,
   resolveCanonicalEmail,
@@ -927,7 +929,8 @@ export function serializeToEml(msg: LocalMailMessage): string {
     ? `\r\nX-VZ-Zero-Retention-Receipt: ${safeReceipt}`
     : '';
 
-  return [
+  const safeHtml = msg.bodyHtml ? sanitizeEmailHtml(msg.bodyHtml).html : '';
+  const commonHeaders = [
     `Message-ID: ${stripHeaderInjection(msg.rfcMessageId, 256)}`,
     `Date: ${dateHeader}`,
     `From: ${formatParty(msg.from)}`,
@@ -935,9 +938,34 @@ export function serializeToEml(msg: LocalMailMessage): string {
     `Delivered-To: ${stripHeaderInjection(msg.deliveredToAlias, 254)}`,
     `Subject: ${stripHeaderInjection(msg.subject, 250)}`,
     `MIME-Version: 1.0`,
-    `Content-Type: text/plain; charset=UTF-8`,
     `X-VZ-Folder: ${ALLOWED_FOLDERS.has(msg.folder) ? msg.folder : 'inbox'}`,
     `X-VZ-Owner: ${sanitizeHandle(msg.ownerUser)}${plusHeader}${receiptHeader}`,
+  ];
+
+  if (safeHtml) {
+    const boundary = `vz_alt_${generateSecureId('mime')}`;
+    return [
+      ...commonHeaders,
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      ``,
+      `--${boundary}`,
+      `Content-Type: text/plain; charset=UTF-8`,
+      ``,
+      msg.bodyText.replace(/\r?\n/g, '\r\n'),
+      ``,
+      `--${boundary}`,
+      `Content-Type: text/html; charset=UTF-8`,
+      ``,
+      safeHtml.replace(/\r?\n/g, '\r\n'),
+      ``,
+      `--${boundary}--`,
+      ``,
+    ].join('\r\n');
+  }
+
+  return [
+    ...commonHeaders,
+    `Content-Type: text/plain; charset=UTF-8`,
     ``,
     msg.bodyText.replace(/\r?\n/g, '\r\n'),
     ``,
@@ -1426,6 +1454,12 @@ function sanitizeDecryptedVaultPayload(
       dotNormalized: Boolean(entry.dotNormalized),
       subject: stripHeaderInjection(String(entry.subject || '(Tanpa Subjek)'), 250),
       bodyText: String(entry.bodyText || ''),
+      ...(typeof entry.bodyHtml === 'string' && entry.bodyHtml.trim()
+        ? { bodyHtml: sanitizeEmailHtml(entry.bodyHtml).html }
+        : {}),
+      ...(typeof entry.outboundFormat === 'string'
+        ? { outboundFormat: normalizeOutboundEmailFormat(entry.outboundFormat) }
+        : {}),
       timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : new Date().toISOString(),
       read: Boolean(entry.read),
       starred: Boolean(entry.starred),

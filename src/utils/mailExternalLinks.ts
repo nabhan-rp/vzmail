@@ -11,6 +11,7 @@ import {
   isPrivateOrLocalHostname,
   sanitizeExternalUrl,
 } from './mailSecurity.ts';
+import { htmlToPlainText, sanitizeEmailHtml } from './emailHtmlEngine.ts';
 
 export type MailExternalLinkProvider =
   | 'vzfiles'
@@ -361,15 +362,27 @@ export function normalizeOutboundEmailFormat(raw?: unknown): OutboundEmailFormat
 export function buildOutboundEmailPayload(
   bodyText: string,
   rawExternalLinks: readonly MailExternalLink[] = [],
-  rawFormat: OutboundEmailFormat = 'minimal_html'
-): { textContent: string; htmlContent?: string; format: OutboundEmailFormat } {
+  rawFormat: OutboundEmailFormat = 'minimal_html',
+  rawCustomHtml?: string
+): {
+  textContent: string;
+  htmlContent?: string;
+  format: OutboundEmailFormat;
+  strippedDangerousHtml?: boolean;
+} {
   const format = normalizeOutboundEmailFormat(rawFormat);
   const externalLinks = sanitizeExternalLinksArray(rawExternalLinks);
-  const autoInlineMedia = extractInlineMediaLinksFromText(bodyText, externalLinks);
+  const sanitizedCustom = rawCustomHtml ? sanitizeEmailHtml(rawCustomHtml) : null;
+  const safeCustomHtml = sanitizedCustom?.html || '';
+  const effectiveBodyText =
+    bodyText.trim() || (safeCustomHtml ? htmlToPlainText(safeCustomHtml) : '');
+  const autoInlineMedia = extractInlineMediaLinksFromText(effectiveBodyText, externalLinks);
 
   // 1. Plain-text version (mirrors links cleanly without duplication)
-  const missingLinksInBody = externalLinks.filter((link) => !bodyText.includes(link.url));
-  let textContent = bodyText.trim();
+  const missingLinksInBody = externalLinks.filter(
+    (link) => !effectiveBodyText.includes(link.url) && !safeCustomHtml.includes(link.url)
+  );
+  let textContent = effectiveBodyText;
   if (missingLinksInBody.length > 0) {
     const lines = missingLinksInBody.map((link) => {
       const providerTag = getExternalProviderDisplayName(link.provider);
@@ -384,10 +397,11 @@ export function buildOutboundEmailPayload(
       textContent,
       htmlContent: undefined,
       format: 'plain_text',
+      strippedDangerousHtml: sanitizedCustom?.strippedDangerous || false,
     };
   }
 
-  const normalizedBody = bodyText.replace(/\r\n/g, '\n').trim();
+  const normalizedBody = effectiveBodyText.replace(/\r\n/g, '\n').trim();
   const inlineImages = [
     ...externalLinks.filter((l) => l.renderInline && l.directMediaUrl),
     ...autoInlineMedia,
@@ -396,16 +410,18 @@ export function buildOutboundEmailPayload(
 
   // 2. Minimal HTML (default): ultra-clean personal webmail HTML (no marketing card boxes or CTA buttons)
   if (format === 'minimal_html') {
-    const minimalParagraphs = normalizedBody
-      .split(/\n{2,}/)
-      .map((para) => {
-        const linesHtml = para
-          .split('\n')
-          .map((line) => linkifyEscapedTextSegment(line))
-          .join('<br>');
-        return `<p style="margin:0 0 12px 0;">${linesHtml}</p>`;
-      })
-      .join('');
+    const bodyFragment = safeCustomHtml
+      ? safeCustomHtml
+      : normalizedBody
+          .split(/\n{2,}/)
+          .map((para) => {
+            const linesHtml = para
+              .split('\n')
+              .map((line) => linkifyEscapedTextSegment(line))
+              .join('<br>');
+            return `<p style="margin:0 0 12px 0;">${linesHtml}</p>`;
+          })
+          .join('');
 
     const minimalImages =
       inlineImages.length > 0
@@ -431,26 +447,29 @@ export function buildOutboundEmailPayload(
             .join('')}</ul>`
         : '';
 
-    const htmlContent = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.6;color:#111827;">${minimalParagraphs}${minimalImages}${minimalLinks}</div>`;
+    const htmlContent = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.6;color:#111827;">${bodyFragment}${minimalImages}${minimalLinks}</div>`;
 
     return {
       textContent,
       htmlContent,
       format: 'minimal_html',
+      strippedDangerousHtml: sanitizedCustom?.strippedDangerous || false,
     };
   }
 
   // 3. Rich Card HTML (opt-in): crisp clickable cards for VZ Files, Google Drive, Dropbox, and direct images
-  const paragraphsHtml = normalizedBody
-    .split(/\n{2,}/)
-    .map((para) => {
-      const linesHtml = para
-        .split('\n')
-        .map((line) => linkifyEscapedTextSegment(line))
-        .join('<br />');
-      return `<p style="margin:0 0 14px 0;line-height:1.65;color:#0f172a;">${linesHtml}</p>`;
-    })
-    .join('');
+  const paragraphsHtml = safeCustomHtml
+    ? safeCustomHtml
+    : normalizedBody
+        .split(/\n{2,}/)
+        .map((para) => {
+          const linesHtml = para
+            .split('\n')
+            .map((line) => linkifyEscapedTextSegment(line))
+            .join('<br />');
+          return `<p style="margin:0 0 14px 0;line-height:1.65;color:#0f172a;">${linesHtml}</p>`;
+        })
+        .join('');
 
   const inlineImagesHtml =
     inlineImages.length > 0
@@ -515,7 +534,12 @@ export function buildOutboundEmailPayload(
 </body>
 </html>`;
 
-  return { textContent, htmlContent, format: 'rich_card' };
+  return {
+    textContent,
+    htmlContent,
+    format: 'rich_card',
+    strippedDangerousHtml: sanitizedCustom?.strippedDangerous || false,
+  };
 }
 
 /**

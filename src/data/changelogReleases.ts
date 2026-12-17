@@ -32,7 +32,7 @@ export interface ChangelogServiceRelease {
 }
 
 export const CHANGELOG_VERSION = 'v0.9.9-dev';
-export const CHANGELOG_RELEASE_DATE = '2026-12-16';
+export const CHANGELOG_RELEASE_DATE = '2026-12-17';
 
 export const CHANGELOG_STAGE_LABELS: Record<
   ChangelogReleaseStage,
@@ -76,22 +76,46 @@ export const CHANGELOG_CATEGORY_LABELS: Record<
 
 export const CHANGELOG_RELEASES: readonly ChangelogServiceRelease[] = [
   {
-    serviceId: 'vz-links',
-    affectedServices: ['vz-links'],
-    serviceName: 'VZ Links (imy.li)',
-    domains: ['imy.li', 'links.vz.gay'],
+    serviceId: 'vz-mail',
+    affectedServices: ['vz-mail', 'vz-links'],
+    serviceName: 'VZ Mail & VZ Links',
+    domains: ['mail.vz.gay', 'links.vz.gay', 'imy.li', '*.imy.li'],
     version: '0.9.9-dev',
     stage: 'dev',
-    releaseDate: '2026-12-16',
+    releaseDate: '2026-12-17',
     codename: {
-      id: 'Filter Keamanan URL, Anti-404 Bot & Analitik Klik Akurat',
-      en: 'URL Safety Screening, Anti-404 Bot Cache & Accurate Click Analytics',
+      id: 'Editor Email Rich Text/Markdown/HTML, Pratinjau Terkirim & Filter Keamanan imy.li',
+      en: 'Rich Text/Markdown/HTML Mail Composer, Sent HTML Preview & imy.li Safety Shield',
     },
     summary: {
-      id: 'Memperkuat reputasi domain imy.li dengan penyaringan otomatis URL berisiko, penolakan cepat pemindai bot 404 sebelum menyentuh basis data, serta statistik klik yang bersih dari bot pratinjau pesan.',
-      en: 'Hardens imy.li domain reputation with automated unsafe URL screening, instant 404 bot-scanner rejection before database lookups, and cleaner click metrics filtered from link-preview bots.',
+      id: 'Menghadirkan komposer email multi-mode VZ Mail (Rich Text WYSIWYG bawaan, Markdown .md, Kode HTML, dan Pratinjau langsung) beserta tampilan HTML & penampil kode di Terkirim Lokal, sekaligus memperkuat keamanan anti-phishing, anti-404 bot, dan statistik klik imy.li.',
+      en: 'Introduces the multi-mode VZ Mail composer (default Rich Text WYSIWYG, Markdown .md, HTML Code, and live Preview) plus sandboxed HTML rendering & source viewer in Local Sent, alongside strengthened imy.li anti-phishing screening, bot filtering, and cleaner click metrics.',
     },
     highlights: [
+      {
+        id: 'mail-099-multimode-composer',
+        category: 'ux_tools',
+        title: {
+          id: 'Komposer Multi-Mode: Rich Text (WYSIWYG), Markdown (.md), Kode HTML & Pratinjau',
+          en: 'Multi-Mode Composer: Rich Text (WYSIWYG), Markdown (.md), HTML Code & Preview',
+        },
+        description: {
+          id: 'Pesan Baru VZ Mail kini dibuka dengan editor Rich Text visual lengkap (tebal, miring, garis bawah, judul, daftar, kutipan, perataan, warna teks, sisip tautan & gambar) serta pengalih instan ke mode Markdown (.md), editor Kode HTML, dan Pratinjau responsif Desktop/Ponsel yang selaras dengan pilihan HTML Minimalis, Plain-Text, dan HTML Kartu.',
+          en: 'VZ Mail New Message now opens in a full Rich Text visual editor (bold, italic, underline, headings, lists, quotes, alignment, colors, inline links & images) with instant switching to Markdown (.md), HTML Code editing, and a responsive Desktop/Mobile Preview synced with Minimal HTML, Plain-Text, and Card HTML delivery formats.',
+        },
+      },
+      {
+        id: 'mail-099-sent-html-preview',
+        category: 'core',
+        title: {
+          id: 'Pratinjau HTML Aman & Penampil Kode di Terkirim Lokal + Arsip .eml Multipart',
+          en: 'Sandboxed HTML Preview & Code Viewer in Local Sent + Multipart .eml Export',
+        },
+        description: {
+          id: 'Email berformat HTML yang sudah dikirim maupun diterima kini dirender rapi dalam bingkai pratinjau terisolasi yang bebas skrip, lengkap dengan tombol Tampilan HTML, Teks Polos, dan Kode HTML (beserta salin kode). Draf lokal, ekspor .eml, dan cadangan perangkat turut menyimpan format HTML secara utuh.',
+          en: 'Sent and received HTML emails now render cleanly inside a script-free isolated preview frame with quick switches for HTML View, Plain Text, and HTML Code (with one-click copy). Local drafts, .eml exports, and device backups preserve the sanitized HTML version alongside plain text.',
+        },
+      },
       {
         id: 'links-099-url-safety',
         category: 'privacy_security',
